@@ -1,0 +1,11 @@
+{
+  "name": "tunisian-rami",
+  "private": true,
+  "version": "0.2.0",
+  "type": "module",
+  "description": "Tunisian Rami - confirmed rulebook, engine with tests, assets and a local portrait prototype",
+  "scripts": {
+    "test": "node --test engine/rami-engine.test.js",
+    "start": "node server/dev-server.mjs"
+  }
+}

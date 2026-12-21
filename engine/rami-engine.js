@@ -1,0 +1,348 @@
+// Tunisian Rami - pure rule functions for the confirmed rulebook (see RULEBOOK.md).
+// No DOM, no network, no hidden state.
+//
+// Card shape: { s: 0..3, r: 1..13, id } for a normal card (r: 1=Ace, 11=J, 12=Q, 13=K)
+//             { j: 1, d: 0|1, id } for a Joker.
+
+export const SUITS = ['hearts', 'diamonds', 'clubs', 'spades'];
+export const RANKS = 13;
+export const DECK_SIZE = 108;
+export const HAND_SIZE = { dealer: 15, other: 14 };
+export const STOCK_SIZE = 51;
+export const TARGETS = [601, 1001, 1201, 1501];
+export const INITIAL_MAN3A = 71;
+export const X_SIZE = 100;
+export const FRICH_SECONDS = 45;
+
+// Card values (confirmed):
+// - Kaf / set / high Ace: A = 10, 10/J/Q/K = 10, 2..9 = face value.
+// - Run with the Ace low (A-2-3): the Ace counts 1.
+// - Joker in the Kaf = 20. In a meld, a Joker counts the card it replaces.
+export const JOKER_KAF_POINTS = 20;
+export const UNOPENED_PENALTY = 100;
+
+// Leftover Jokers when a player closes (Farcha):
+// - Joker given to one opponent = +100 for each Joker.
+// - Joker put in the centre = +50 for each opponent, for each Joker.
+export const JOKER_GIFT_BONUS = 100;
+export const JOKER_CENTRE_BONUS = 50;
+
+export const MIN_MELD = 3;
+export const MAX_SET = 4; // 4 suits
+export const MAX_RUN = 13;
+const NEG = -1e9;
+
+// ---------- Card values ----------
+
+export function cardPoints(rank) {
+  return rank === 1 || rank >= 10 ? 10 : rank;
+}
+
+// Value of a rank inside a run. The Ace is 1 at the bottom (A-2-3) and 10 at the top.
+export function runPoints(rank) {
+  return rank === 1 ? 1 : cardPoints(rank);
+}
+
+// Sum of the cards left in a Kaf (Joker = 20). Used after a Man3a.
+export function kafPoints(hand) {
+  return hand.reduce((total, c) => total + (c.j ? JOKER_KAF_POINTS : cardPoints(c.r)), 0);
+}
+
+// ---------- Deck and deal ----------
+
+// 2 copies of every standard card (52 x 2) + 4 Jokers = 108 cards.
+export function buildDeck() {
+  const deck = [];
+  let id = 0;
+  for (let copy = 0; copy < 2; copy++) {
+    for (let s = 0; s < 4; s++) for (let r = 1; r < 14; r++) deck.push({ s, r, id: id++ });
+    for (let j = 0; j < 2; j++) deck.push({ j: 1, d: j, id: id++ });
+  }
+  return deck;
+}
+
+// Fisher-Yates shuffle. Returns a new array.
+export function shuffle(deck, rng = Math.random) {
+  const d = deck.slice();
+  for (let i = d.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [d[i], d[j]] = [d[j], d[i]];
+  }
+  return d;
+}
+
+// Deal for El Jarey (dealer):
+//   1. The dealer takes 3 cards first.
+//   2. 2-card batches go around the table (dealer+1, +2, +3, dealer, ...)
+//      until the dealer has 15 cards and every other player has 14.
+// `deck[0]` is the top of el carta (the stock). Returns { hands, stock }.
+export function deal(deck, dealer) {
+  const stock = deck.slice();
+  const hands = [[], [], [], []];
+  hands[dealer].push(...stock.splice(0, 3));
+  const cap = (i) => (i === dealer ? HAND_SIZE.dealer : HAND_SIZE.other);
+  for (let p = 1; hands.some((h, i) => h.length < cap(i)); p++) {
+    const i = (dealer + p) % 4;
+    if (hands[i].length < cap(i)) hands[i].push(...stock.splice(0, 2));
+  }
+  return { hands, stock };
+}
+
+// ---------- Melds (bakou) ----------
+
+// Set (brelan / carre): same rank, different suits, 3 or 4 cards in total.
+// Jokers can fill missing suits. The value is L x card points of the rank.
+function setValue(naturals, L) {
+  if (L > MAX_SET || naturals.length === 0) return 0;
+  const r = naturals[0].r;
+  if (!naturals.every((c) => c.r === r)) return 0;
+  if (new Set(naturals.map((c) => c.s)).size !== naturals.length) return 0;
+  return L * cardPoints(r);
+}
+
+// Run (tierce): 3 to 13 cards of the same suit in a row.
+// Ace is low (A-2-3) or high (10-J-Q-K-A), never in the middle (K-A-2 is refused).
+// Any number of Jokers can fill missing ranks, but two Jokers cannot be next to
+// each other (1-2-J-J-5-6 is refused). A Joker counts the rank it replaces.
+function runValue(naturals, jokers) {
+  if (naturals.length === 0) return 0;
+  if (new Set(naturals.map((c) => c.s)).size !== 1) return 0;
+  if (naturals.filter((c) => c.r === 1).length > 1) return 0;
+  const L = naturals.length + jokers;
+  if (L > MAX_RUN) return 0;
+  let best = 0;
+  for (const aceHigh of [false, true]) {
+    const v = naturals.map((c) => (aceHigh && c.r === 1 ? 14 : c.r));
+    if (new Set(v).size !== v.length) continue;
+    const lo = Math.min(...v);
+    const top = Math.max(...v);
+    const maxRank = aceHigh ? 14 : 13;
+    const minStart = aceHigh ? 2 : 1;
+    if (top > maxRank) continue;
+    const sMin = Math.max(minStart, top - L + 1);
+    const sMax = Math.min(lo, maxRank - L + 1);
+    for (let s = sMin; s <= sMax; s++) {
+      let missing = 0;
+      let previousMissing = false;
+      let adjacentJokers = false;
+      let total = 0;
+      for (let p = s; p < s + L; p++) {
+        const isMissing = !v.includes(p);
+        if (isMissing) {
+          missing++;
+          if (previousMissing) adjacentJokers = true;
+        }
+        previousMissing = isMissing;
+        total += runPoints(p);
+      }
+      if (missing === jokers && !adjacentJokers) best = Math.max(best, total);
+    }
+  }
+  return best;
+}
+
+// Validate a meld and return its value, or 0 when it is not valid.
+export function scoreMeld(cards) {
+  if (!Array.isArray(cards)) return 0;
+  const L = cards.length;
+  const naturals = cards.filter((c) => !c.j);
+  const jokers = L - naturals.length;
+  if (L < MIN_MELD || naturals.length === 0) return 0;
+  return Math.max(setValue(naturals, L), runValue(naturals, jokers));
+}
+
+// A pure tierce: a run of 3 or more cards with no Joker.
+export function isPureTrise(cards) {
+  if (!Array.isArray(cards) || cards.length < MIN_MELD) return false;
+  if (cards.some((c) => c.j)) return false;
+  if (new Set(cards.map((c) => c.s)).size !== 1) return false;
+  if (new Set(cards.map((c) => c.r)).size !== cards.length) return false;
+  return scoreMeld(cards) > 0;
+}
+
+export function hasPureTrise(groups) {
+  return Array.isArray(groups) && groups.some(isPureTrise);
+}
+
+// ---------- Hand solver ----------
+
+// All valid melds inside a hand (at most 15 cards -> 32768 masks).
+function meldList(hand) {
+  const n = hand.length;
+  if (n > 16) throw new Error('Hand too large for the meld solver');
+  const list = [];
+  const total = 1 << n;
+  for (let mask = 0; mask < total; mask++) {
+    let bits = 0;
+    for (let m = mask; m; m &= m - 1) bits++;
+    if (bits < MIN_MELD) continue;
+    const cards = [];
+    for (let i = 0; i < n; i++) if (mask & (1 << i)) cards.push(hand[i]);
+    const value = scoreMeld(cards);
+    if (value > 0) list.push({ mask, value, pure: isPureTrise(cards) });
+  }
+  return list;
+}
+
+// Best split of a hand into valid melds.
+//   exact            : every card of `hand` must be in a meld.
+//   requirePureTrise : at least one run without Joker is needed (opening rule).
+//   mustKeep         : at least one card of `hand` stays out of the melds.
+// Returns { value, groups }. Impossible -> value = -1e9 and groups = [].
+function solveSplit(hand, { exact = false, requirePureTrise = false, mustKeep = false } = {}) {
+  const n = hand.length;
+  const list = meldList(hand);
+  const memo = new Map();
+  function best(mask, needPure, kept) {
+    if (!mask) return needPure || (mustKeep && !kept) ? [NEG, []] : [0, []];
+    const key = `${mask}|${needPure ? 1 : 0}|${kept ? 1 : 0}`;
+    if (memo.has(key)) return memo.get(key);
+    const low = mask & -mask;
+    let result = [NEG, []];
+    if (!exact) {
+      const skipped = best(mask ^ low, needPure, true);
+      if (skipped[0] > NEG) result = skipped;
+    }
+    for (const meld of list) {
+      if ((meld.mask & low) === 0 || (meld.mask & mask) !== meld.mask) continue;
+      const rest = best(mask ^ meld.mask, needPure && !meld.pure, kept);
+      if (rest[0] > NEG && rest[0] + meld.value > result[0]) {
+        result = [rest[0] + meld.value, [meld.mask, ...rest[1]]];
+      }
+    }
+    memo.set(key, result);
+    return result;
+  }
+  const [value, masks] = best((1 << n) - 1, requirePureTrise, false);
+  return { value, groups: masks.map((m) => hand.filter((_, i) => (m >> i) & 1)) };
+}
+
+export function findBestMeldSplit(hand, opts = {}) {
+  const options = typeof opts === 'boolean' ? { exact: opts } : opts;
+  return solveSplit(hand, options);
+}
+
+// ---------- Opening (Man3a) ----------
+
+// Man3a = lay one or more melds with a value >= `need` (71 first).
+// The opening must contain at least one pure tierce (run with no Joker),
+// and it must leave at least one card in the hand.
+// `cards` are the cards the player wants to lay.
+export function canOpen(cards, need = INITIAL_MAN3A) {
+  return solveSplit(cards, { exact: true, requirePureTrise: true }).value >= need;
+}
+
+// Best opening from a whole hand. Returns { value, groups } or null.
+export function findBestOpening(hand, need = INITIAL_MAN3A) {
+  const r = solveSplit(hand, { requirePureTrise: true, mustKeep: true });
+  return r.value >= need ? r : null;
+}
+
+// After an opening with `laidValue`, the next Man3a is `laidValue + 1`.
+// Example: opening with 85 -> next Man3a is 86.
+export function nextMan3a(laidValue) {
+  return laidValue + 1;
+}
+
+// ---------- Farcha (closing the round) ----------
+
+// Farcha from a full 14-card hand (start of the turn, before drawing):
+// - put melds on the table (13 cards when no Joker is left over, or 11 cards
+//   when 2 Jokers are left over, ...);
+// - close with one normal card (never a Joker);
+// - leftover cards can only be Jokers;
+// - the melds must contain at least one pure tierce;
+// - no 71-point minimum.
+// Returns { value, groups, closingCard, leftoverJokers } or null.
+export function findFarcha(hand) {
+  const n = hand.length;
+  if (n !== HAND_SIZE.other) return null;
+  let best = null;
+  for (let closeIdx = 0; closeIdx < n; closeIdx++) {
+    if (hand[closeIdx].j) continue;
+    const rest = [...Array(n).keys()].filter((i) => i !== closeIdx);
+    const restJokers = rest.filter((i) => hand[i].j);
+    const k = restJokers.length;
+    for (let sub = 0; sub < 1 << k; sub++) {
+      const leftoverIdx = restJokers.filter((_, b) => (sub >> b) & 1);
+      const leftover = new Set(leftoverIdx);
+      const meldCards = rest.filter((i) => !leftover.has(i)).map((i) => hand[i]);
+      const r = solveSplit(meldCards, { exact: true, requirePureTrise: true });
+      if (r.value <= NEG) continue;
+      if (!best || r.value > best.value) {
+        best = {
+          value: r.value,
+          groups: r.groups,
+          closingCard: hand[closeIdx],
+          leftoverJokers: leftoverIdx.map((i) => hand[i]),
+        };
+      }
+    }
+  }
+  return best;
+}
+
+// ---------- Frich vote ----------
+
+// Frich = vote to cancel the deal, before anyone draws (45 s to see the cards).
+// The deal is cancelled only when all 4 players vote yes.
+// If one player says no, the round is played. Returns true = round cancelled.
+export function resolveFrich(votes) {
+  return Array.isArray(votes) && votes.length === 4 && votes.every(Boolean);
+}
+
+// ---------- Score (Kaf) ----------
+
+// Leftover Jokers of the winner: each one is given to one opponent (+100 each)
+// or put in the centre (+50 for each opponent).
+// gifts = { 1: n, 2: n, 3: n, centre: n } (seat numbers 1..3 = opponents).
+export function jokerGiftsValid(leftoverJokers, gifts = {}) {
+  let total = 0;
+  for (const [key, count] of Object.entries(gifts)) {
+    if (key !== 'centre' && !['1', '2', '3'].includes(key)) return false;
+    if (!Number.isInteger(count) || count < 0) return false;
+    total += count;
+  }
+  return total <= leftoverJokers;
+}
+
+// Round settlement after Farcha:
+//   winner 0; opened players = Kaf sum; players who did not open = 100;
+//   then Joker bonuses (winner stays at 0).
+export function settlement({ hands, opened, winner, jokerGifts = {} }) {
+  const gift = (seat) => Number(jokerGifts[seat] || 0);
+  const centre = Number(jokerGifts.centre || 0);
+  return hands.map((hand, i) => {
+    if (i === winner) return 0;
+    const base = opened[i] ? kafPoints(hand) : UNOPENED_PENALTY;
+    return base + JOKER_GIFT_BONUS * gift(i) + JOKER_CENTRE_BONUS * centre;
+  });
+}
+
+// ---------- Target vote and match ----------
+
+// Target vote: 4 players vote for one of TARGETS. Most votes wins.
+// Local rule kept from the existing game: a tie goes to the local player's vote.
+export function resolveTarget(myVote, otherVotes = [], options = TARGETS) {
+  const votes = [myVote, ...otherVotes];
+  const count = (x) => votes.filter((y) => y === x).length;
+  return options.reduce(
+    (a, b) => (count(b) > count(a) || (count(b) === count(a) && b === myVote) ? b : a),
+    myVote
+  );
+}
+
+// One X for every full 100 points.
+export function xMarks(score) {
+  return Math.floor(score / X_SIZE);
+}
+
+// The match ends when at least one total reaches the target.
+export function isMatchOver(scores, goal) {
+  return Math.max(...scores) >= goal;
+}
+
+// The match winner is the player with the lowest total.
+export function matchChampion(scores) {
+  return scores.indexOf(Math.min(...scores));
+}
