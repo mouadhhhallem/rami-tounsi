@@ -8,5 +8,5 @@
 //     The app appends /ws if you omit it and upgrades http(s) to ws(s).
 //   - Solo play (you against the three house bots) needs no server at all.
 window.RAMI_CONFIG = {
-  wsUrl: '',
+  wsUrl: 'wss://rami-tounsi-6xnm.onrender.com',
 };
