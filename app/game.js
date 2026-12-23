@@ -1439,14 +1439,25 @@ function inCenterArea(f) {
 }
 
 // True only when the dropped cards are a real placement: they form a meld or
-// at least one of them fits a meld already on the table.
+// at least one of them fits a meld already on the table. A card that can take
+// a Joker's place in a meld also counts (the Joker represents that card).
+function cardFitsMeld(card, meldCards) {
+  if (scoreMeld([...meldCards, card]) > 0) return true;
+  for (let i = 0; i < meldCards.length; i++) {
+    if (!meldCards[i].j) continue;
+    const swapped = meldCards.map((c, k) => (k === i ? card : c));
+    if (scoreMeld(swapped) > 0) return true;
+  }
+  return false;
+}
+
 function centerPlacementAttempt(cards) {
   if (!G || !cards || !cards.length) return false;
   if (cards.length > 1) {
     const ev = evaluateStage(G, 0, cards.map((c) => c.id));
     if (ev.meldValid) return true;
   }
-  return cards.some((card) => G.melds.some((m) => scoreMeld([...m.cards, card]) > 0));
+  return cards.some((card) => G.melds.some((m) => cardFitsMeld(card, m.cards)));
 }
 
 // A card that belongs to the remaining Farcha plan: dropping it on a table
