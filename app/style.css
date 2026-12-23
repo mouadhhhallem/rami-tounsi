@@ -367,6 +367,15 @@ a{color:inherit}
   box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 0 0 2px var(--brass-soft),0 0 0 5px rgba(12,40,29,.85),0 16px 26px rgba(0,0,0,.55);
 }
 .handcard.draw-in{animation:drawIn .36s cubic-bezier(.2,.75,.3,1) backwards}
+.handcard.plan-card{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 0 0 2px rgba(240,201,120,.6),0 3px 0 #dcd5c2,0 10px 16px rgba(0,0,0,.42);
+}
+.handcard.closing-card{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 0 0 2px rgba(224,101,79,.85),0 3px 0 #dcd5c2,0 10px 16px rgba(0,0,0,.42);
+}
+.handcard.plan-card.selected,.handcard.closing-card.selected{
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.6),0 0 0 2px var(--brass-soft),0 0 0 5px rgba(12,40,29,.85),0 16px 26px rgba(0,0,0,.55);
+}
 @keyframes drawIn{
   0%{transform:translate(var(--dx,0px),var(--dy,0px)) rotate(16deg) scale(.62);opacity:.15}
   60%{opacity:1}
@@ -476,6 +485,25 @@ a{color:inherit}
   font-family:"Lalezar",sans-serif;font-size:36px;line-height:1;color:#ff8f76;
   text-shadow:0 2px 0 rgba(0,0,0,.5),0 0 18px rgba(224,101,79,.55);
   pointer-events:none;white-space:nowrap;
+}
+
+/* ---------- short feedback toast ---------- */
+
+.toast{
+  position:absolute;z-index:62;transform:translate(-50%,-50%);
+  max-width:560px;padding:8px 18px 7px;border-radius:12px 12px 12px 4px;
+  background:rgba(8,26,20,.92);border:1px solid rgba(240,201,120,.4);
+  font-family:"Alexandria",sans-serif;font-size:12px;font-weight:600;line-height:1.45;
+  color:#f4efe2;text-align:center;pointer-events:none;
+  box-shadow:0 12px 26px rgba(0,0,0,.5);
+  animation:toastIn 1.7s cubic-bezier(.2,.75,.3,1) both;
+}
+.toast.error{border-color:rgba(255,150,130,.55);color:#ffe2da}
+@keyframes toastIn{
+  0%{opacity:0;transform:translate(-50%,-40%) scale(.94)}
+  12%{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  76%{opacity:1;transform:translate(-50%,-58%) scale(1)}
+  100%{opacity:0;transform:translate(-50%,-72%) scale(.98)}
 }
 
 /* ---------- drag ghost ---------- */

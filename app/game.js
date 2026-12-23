@@ -400,6 +400,7 @@ function adopt(state) {
 function actionError(res) {
   if (res && res.error) {
     sound.error();
+    toast(res.error.message);
     if (G) {
       G.msg = res.error.message;
       render();
@@ -802,6 +803,22 @@ function penaltyBubble(who, amount = 50) {
   } catch {
     setTimeout(() => el.remove(), 900);
   }
+}
+
+// Short-lived feedback for a refused drop or action (never a status strip).
+let toastSeq = 0;
+function toast(text, kind = 'error') {
+  if (!fxLayer || !text) return;
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = text;
+  el.style.left = FW / 2 + 'px';
+  el.style.top = FH / 2 + 118 + 'px';
+  fxLayer.appendChild(el);
+  const id = ++toastSeq;
+  setTimeout(() => {
+    if (id && el.isConnected) el.remove();
+  }, 1700);
 }
 
 function botReact(seats, idx, chance = 0.6) {
@@ -1305,6 +1322,7 @@ function stageCards(cards, origin = null) {
   const ev = evaluateStage(G, 0, ids);
   if (!ev.meldValid) {
     sound.error();
+    toast('Not a meld. Select a run (A-2-3 or 10-J-Q, same suit) or a set (3 or 4 of one rank).');
     selected.clear();
     G.msg = 'Not a meld. Select a run (A-2-3 or 10-J-Q, same suit) or a set (3 or 4 of one rank).';
     render();
@@ -1429,6 +1447,14 @@ function centerPlacementAttempt(cards) {
     if (ev.meldValid) return true;
   }
   return cards.some((card) => G.melds.some((m) => scoreMeld([...m.cards, card]) > 0));
+}
+
+// A card that belongs to the remaining Farcha plan: dropping it on a table
+// meld should continue the Farcha lay instead of trying to extend the meld.
+function isFarchaPlanCard(card) {
+  const f = G && G.farchaOption;
+  if (!f || f.seat !== 0 || !Array.isArray(f.groups)) return false;
+  return f.groups.some((group) => group.some((c) => c.id === card.id));
 }
 
 function nearDeck(f) {
@@ -1668,8 +1694,10 @@ window.addEventListener('pointerup', (e) => {
 
   if (zname === 'pile') humanThrow(d.card, false, d.src, power);
   else if (zname === 'stage') stageCards(d.cards, f);
-  else if (zname === 'meld') addCardsToMeld(d.cards, +zone.dataset.meld);
-  else if (zname === null && nearDeck(f)) humanThrow(d.card, false, d.src, power);
+  else if (zname === 'meld') {
+    if (G.farchaOption && G.farchaOption.seat === 0 && d.cards.every(isFarchaPlanCard)) stageCards(d.cards, f);
+    else addCardsToMeld(d.cards, +zone.dataset.meld);
+  } else if (zname === null && nearDeck(f)) humanThrow(d.card, false, d.src, power);
   else if (zname === 'hand' || d.reordered) {
     selected.clear();
     render();
@@ -1938,12 +1966,17 @@ function handHTML() {
   const vis = visibleHand();
   const n = vis.length;
   const h = W_HAND * CARD_R;
+  const farcha = G.farchaOption && G.farchaOption.seat === 0 ? G.farchaOption : null;
+  const planIds = farcha && Array.isArray(farcha.groups) ? new Set(farcha.groups.flat().map((c) => c.id)) : null;
+  const closingId = farcha && farcha.closingCard ? farcha.closingCard.id : null;
   return vis
     .map((c, i) => {
       const s = slotOf(i, n);
       const sel = selected.has(c.id);
       let cls = 'handcard c card3d';
       if (sel) cls += ' selected';
+      if (planIds && planIds.has(c.id)) cls += ' plan-card';
+      if (closingId != null && c.id === closingId) cls += ' closing-card';
       let extra = '';
       if (!G.deal && enterIds.has(c.id)) {
         cls += ' draw-in';
@@ -2997,6 +3030,7 @@ function handleOnlineMessage(msg) {
     }
     if (G) {
       G.msg = msg.message || 'That move is not allowed.';
+      toast(G.msg);
       render();
     } else {
       online.error = msg.message || 'Something went wrong.';
