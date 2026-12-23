@@ -1,54 +1,189 @@
-# Tunisian Rami — project
+# Dar Rami — Tunisian Rami
 
-Extraction of the two existing "Rami el Houma" HTML game files, the confirmed
-rulebook, a tested rule engine, and a local portrait prototype (1 human + 3 bots).
+Tunisian Rami at a Sidi Bou Said table on a Ramadan night: a redesigned
+landing page and fixed 1440×900 game shell, the confirmed rules with a pure
+JS engine, local 1-human + 3-bot play, and accountless online rooms served by
+a small Rust + Axum WebSocket server.
 
 ```
-D:/TunisianRami
-├── original/
-│   ├── Rami_el_Houma_v1_portrait.html     existing file, portrait
-│   └── Rami_el_Houma_Landscape_v2.html    existing file, landscape + polish
-├── assets/
-│   ├── cards-spritesheet.jpeg             extracted from the HTML files (1232x1280 atlas)
-│   ├── tapis-mat.jpeg                     extracted from the HTML files (Bondin tapis)
-│   └── reference/                         the 3 supplied reference images
+.
+├── index.html, site.css, site.js  landing page + interactive "can you open?" hand
+├── assets/                        card atlas/CSS, self-hosted fonts, table art
 ├── engine/
-│   ├── rami-engine.js                     confirmed rules (pure functions)
-│   └── rami-engine.test.js                automated tests (node --test)
+│   ├── rami-engine.js             pure card/meld/solver/Farcha/settlement rules
+│   ├── rami-table.js              pure round/turn adapter (state + intents)
+│   └── rami-engine.test.js        node --test suite (42 tests)
 ├── app/
-│   ├── index.html                         portrait prototype
-│   ├── style.css
-│   └── game.js                            1 human + 3 bots, cards from assets/
+│   ├── index.html                 game shell (#hero, #stage, #fx-layer, #ghost-layer)
+│   ├── config.js                  runtime config: wsUrl for online rooms on static hosting
+│   ├── style.css                  night/door/lime/brass/date theme, cards, online UI
+│   ├── game.js                    UI, local bots, drag/drop, audio, online client
+│   ├── sound.js                   synthesized Web Audio cues
+│   └── music.js                   YouTube IFrame API radio + café ambience
 ├── server/
-│   └── dev-server.mjs                     static server (no dependency)
-├── RULEBOOK.md                            every rule: confirmed / unconfirmed / questions
-├── ARCHITECTURE.md                        phase 1 report of the existing project
+│   ├── Cargo.toml                 dar-rami-server (Axum 0.7, tokio, serde, tower-http)
+│   ├── src/main.rs                WS protocol, rooms, timers, bots, static files
+│   ├── src/room.rs                room model, per-viewer rotation & sanitising
+│   ├── src/rules/cards.rs         Rust port of the pure rules
+│   ├── src/rules/table.rs         Rust port of the stateful round/turn rules
+│   ├── src/rules/tests.rs         Rust rule tests (16 tests)
+│   ├── online.test.mjs            multi-client WebSocket integration test
+│   └── dev-server.mjs             dependency-free static server (no /ws)
+├── Dockerfile                     one container: static game + /ws server
+├── render.yaml                    Render Blueprint (free plan) for the Rust server
+├── .nojekyll                      serve raw files on GitHub Pages
+├── RULEBOOK.md                    every rule: confirmed / implemented / questions
+├── ARCHITECTURE.md                project assessment + online server architecture
 └── package.json
 ```
 
-## Play the prototype
-
-In `D:/TunisianRami`:
+## Play locally
 
 ```
 npm start
 ```
 
-Then open http://127.0.0.1:4173/app/ in a browser (use a narrow portrait window or a
-phone). It needs a server because the app loads ES modules and `assets/` files.
-The old HTML files used huge inline base64 images on every card; the prototype uses one
-image file instead, so cards show correctly.
+Open http://127.0.0.1:4174/ (landing page) or
+http://127.0.0.1:4174/app/ in a browser. No install step and no dependencies
+(Node 18+); the server is only needed because the app loads ES modules and
+shared assets.
 
-Prototype scope: target vote, frich vote on round 1 (45 s), deal 15/14/14/14, El Jarey
-throws first, draw only from el carta, Man3a 71 then value+1 with a pure trise, Farcha
-from 14 cards with leftover Jokers (+100 to one player / +50 each in the centre), score
-100 for not opened and Kaf sum for opened, X marks, next round and match end. Local play
-only (no online server, no profiles, no leaderboard yet).
+Local play is one human against Sinek, Am Salah and Khalti Zohra: choose a
+target (601, 1001, 1201, 1501), vote frich on round 1, then drag and drop.
+The table is a fixed 1440×900 landscape frame scaled to fit. Rules include
+Man3a 71 then value+1, Farcha from 14 cards, taking the latest thrown card
+only when it opens Man3a or closes Farcha, Deuxième locks, el carta reshuffle
+from the pile, per-player visible melds that any opened player can add to,
+leftover Joker gifts, Kaf scoring and X marks. A 45-second turn clock
+auto-draws if needed and throws a random normal card. Sound is synthesized in
+the browser and the house radio loads the Ramadan playlist and café ambience
+through the official YouTube IFrame API (with a skip vote and an offline
+fallback).
 
-## Run the rule tests
+## Play online (2–4 humans, bots fill empty seats)
+
+The Rust server serves the same files plus the WebSocket endpoint `/ws` and
+`/api/health`.
 
 ```
-npm test
+npm run server
 ```
 
-No dependencies are needed (Node 18+).
+or build once and run the binary:
+
+```
+npm run build:server
+server/target/release/dar-rami-server.exe
+```
+
+Defaults to port **4175** (`PORT=8080` overrides; `RAMI_STATIC=/path` overrides
+the served directory). Open http://127.0.0.1:4175/ and choose **Open an online
+table**, or go straight to http://127.0.0.1:4175/app/?new=1.
+
+1. Enter a display name; the server creates a four-character room code and a private
+   seat token. The waiting room shows the shareable link
+   `http(s)://host/app/?room=CODE` and a Copy button.
+2. Friends open the link (or enter the code under **Join with a room code**).
+   They enter a name and are seated in the waiting room — no account.
+3. The host picks the target and presses **Start the match**. Empty seats
+   become house bots (2 humans + 2 bots, 3 humans + 1 bot, or 4 humans). A
+   fifth visitor or a late joiner watches as a spectator with every hand
+   hidden.
+4. The server is authoritative: it rotates each viewer's table so their seat
+   is bottom, hides other hands and el carta, runs turn/frich/Joker timers,
+   plays bot turns, validates every action, and replays sounds/animations via
+   per-viewer events. Reconnecting with the same browser session token takes
+   the seat back; a player who leaves an in-progress match is replaced by a
+   bot. Rooms are in memory and cleaned up when idle.
+
+`server/dev-server.mjs` (`npm start`) is a static-only dev server on port 4174
+and does not proxy WebSocket; use the Rust server for online play.
+
+### Building the Rust server
+
+Install Rust (stable) and build from `server/`:
+
+```
+cargo test
+cargo build --release
+```
+
+On Windows with the `x86_64-pc-windows-gnu` toolchain, put a MinGW-w64
+`bin` directory (for example WinLibs) together with `%USERPROFILE%\.cargo\bin`
+on `PATH` so `dlltool.exe`/`as.exe`/the linker resolve.
+
+## Publish the static game on GitHub Pages
+
+GitHub Pages only serves static files. That is enough for the landing page and
+**solo play** (1 human + 3 house bots), which need no server at all. Online
+rooms need the Rust WebSocket server below.
+
+1. Push this repository to GitHub (for example `rami-tounsi`).
+2. In the repository open **Settings → Pages → Source: Deploy from a branch**,
+   choose branch `main` and folder `/ (root)`, then **Save**.
+3. The site appears at `https://<user>.github.io/<repo>/` and the game at
+   `https://<user>.github.io/<repo>/app/`. `.nojekyll` is included and every
+   path is relative, so the subpath works.
+4. Solo play works immediately. To enable **online rooms** from the Pages
+   copy, deploy the Rust server (next section), then put its address in
+   `app/config.js`:
+
+   ```js
+   window.RAMI_CONFIG = { wsUrl: 'wss://dar-rami.onrender.com' };
+   ```
+
+   Commit and push again. The client appends `/ws` if needed, upgrades to
+   `wss://` on https pages, and the invite link stays on your Pages URL
+   (`https://<user>.github.io/<repo>/app/?room=CODE`).
+
+## Host the Rust server online (Vercel is not needed)
+
+Static hosts such as GitHub Pages cannot run WebSockets, and **Vercel is not a
+fit for this server**: Vercel Functions are short-lived request handlers that
+do not hold persistent WebSocket connections or keep in-memory rooms between
+requests, and they do not run the Rust binary. Use a host that runs a
+long-lived container with WebSocket support:
+
+- **Render** — this repo includes `Dockerfile` and `render.yaml`. In the Render
+  dashboard choose **New + → Blueprint**, pick this repo and deploy. The server
+  reads Render's `PORT`, health-checks at `/api/health`, and serves the game at
+  its own root. The free plan sleeps after ~15 minutes idle, so the first
+  visitor waits for a cold start (ping `/api/health` periodically to keep it
+  warm, or use a paid instance).
+- **Railway / Koyeb / Fly.io** — deploy this repo with the included
+  `Dockerfile` (container listens on `PORT`, default `8080`; health check
+  `/api/health`).
+- **Any VPS with Docker**:
+  `docker build -t dar-rami . && docker run -p 8080:8080 dar-rami`.
+- **Just for tonight** — run `npm run server` on your PC and expose port 4175
+  with a tunnel (for example `cloudflared tunnel --url http://127.0.0.1:4175`),
+  then put the `wss://…` address in `app/config.js` (the tunnel also serves the
+  static game, so that URL alone can be shared too).
+
+Once the Rust server is deployed it serves both the static game and `/ws` from
+the same origin, so you can also share `https://<service>/app/` directly and
+leave `wsUrl` empty. The split setup (GitHub Pages + remote server) is only
+needed if you want friends to open your `github.io` link.
+
+## Tests
+
+```
+npm test                       # JS engine + adapter: 42 tests
+npm run test:server            # Rust rules: 16 tests
+```
+
+For the online integration test, start the server on port 4175 first
+(`npm run server`) and then:
+
+```
+npm run test:online            # multi-client WS test (Node 22+ built-in WebSocket)
+```
+
+It exercises 2/3/4-human rooms, bot fill, frich, draw/throw sync, hand
+privacy, token reconnect, spectators, reactions and error cases.
+
+## Docs
+
+- `RULEBOOK.md` — confirmed rules and where each is implemented/tested.
+- `ARCHITECTURE.md` — original assessment plus the online server/client design
+  and WebSocket protocol.

@@ -57,12 +57,26 @@ The code in `engine/rami-engine.js` implements the [C] rules only.
 
 - Normal turn: **draw 1 card from el carta** -> lay melds / add to table melds (optional)
   -> **throw exactly one normal card**.
-- There is **no discard-pile draw**: the only draw source is el carta, the leftover deck
-  after the deal. [C] ("there is no discard pile, there is el carta").
-- Thrown cards make a pile that is not taken. When el carta is empty, the thrown cards
-  are shuffled to make a new el carta (existing code). [Q-3]
+- **Latest thrown card for Man3a / Farcha (owner, added):** before drawing, the player may
+  take the **latest card thrown on the table** (the top card of the pile) instead of
+  drawing from el carta, **only** when that card lets him immediately declare Man3a or
+  Farcha. The hand grows to 15 cards and the turn continues normally (lay melds and/or
+  close with one normal card). The pile is not a general draw source: there is no ordinary
+  discard-pile draw. [C]
+- **Deuxième (owner, added):** if the thrower still holds an identical card (same rank
+  and suit — e.g. a second J♥ after throwing J♥), he announces **deuxième**. The next
+  player cannot take that thrown card for Man3a or Farcha; he draws from el carta as
+  usual. The lock is cleared by the next throw (a new pile card) or when the pile is
+  reshuffled. [C]
+- Thrown cards otherwise stay in the pile. **When el carta is empty (owner, added),** the
+  cards in the centre pile are taken, shuffled and made the new el carta that players
+  draw from; the Deuxième lock is cleared by that reshuffle. If both el carta and the
+  pile are empty there is nothing to draw. [C]
 - A player who has opened (Man3a) may add cards to **any** table meld of **any** player
-  who opened, as long as the player adding has opened too. [C]
+  who opened, as long as the player adding has opened too. **Every opened player's melds
+  are shown in front of that player** (yours in the Tapis tray, Am Salah's across the top,
+  Khalti Zohra's on the left, Sinek's on the right) so every card laid is visible and
+  reachable as a drop target. [C]
 
 ## 5. Melds (Bakou) — [C][T]
 
@@ -100,6 +114,9 @@ A meld is 3 or more cards laid face up on the Tapis.
 - A player can Farcha from his 14-card hand at the start of his turn: lay 13 cards as
   melds and throw the last card. With leftover Jokers: e.g. 11 cards in melds + 1 closing
   card + 2 leftover Jokers. [C]
+- **Taking the latest thrown card to Farcha:** if the top thrown card completes a
+  Farcha hand, the player may take it instead of drawing from el carta. The 15-card hand
+  lays 14 cards in melds and closes with the last normal card. [C]
 - **No 71-point minimum.** The melds still need at least one pure trise. [C]
 - Leftover cards can only be Jokers. A Joker is never the closing card and is never
   thrown to the pile. [C]
@@ -155,7 +172,18 @@ A meld is 3 or more cards laid face up on the Tapis.
 - 108 cards = 2 copies of 52 + 4 Jokers; 4 players; portrait only.
 - El Jarey gives himself 3 cards first, then 2-card batches: 15 for him, 14 for each
   other player; he throws one card first, then the player on his right draws from el carta.
-- No discard-pile draw: only el carta.
+- Latest thrown card: on his turn, before drawing from el carta, a player may take the top
+  thrown card only if it lets him immediately lay Man3a or declare Farcha (hand becomes
+  15 cards). Otherwise there is no discard-pile draw: the normal draw source is el carta.
+- **Timeout (45 s):** if a player does not play in time, the table draws from el carta for
+  him if his turn still needs a draw, then throws a random normal card (never a Joker and
+  never the smart bot choice). [C]
+- **Deuxième:** throwing one copy while still holding an identical card (rank + suit)
+  locks that thrown card for the next player's Man3a/Farcha take. [C]
+- **El carta at 0:** the centre pile is reshuffled into a fresh el carta on the next
+  draw; the Deuxième lock resets. [C]
+- **Visible melds:** every opened player's melds are displayed in front of their seat;
+  any opened player can add to any opened player's melds. [C]
 - Card values: A = 10 except in A-2-3 (Ace low = 1); 10/J/Q/K = 10; Joker in Kaf = 20;
   Joker in a meld = the card it replaces.
 - Melds: runs 3+ same suit in a row (Ace low or high, never K-A-2); sets 3 or 4 cards;
@@ -178,8 +206,9 @@ A meld is 3 or more cards laid face up on the Tapis.
   other 3 players?
 - **Q-2**: Farcha timing: (a) the Jarey can Farcha with 15 cards before his first throw?
   (b) a player who already did Man3a and empties his hand later closes with 0 points?
-- **Q-3**: el carta empty: shuffle the thrown cards (except the last one) into a new el
-  carta? What happens when both are empty?
+- **Q-3** *(resolved by owner)*: el carta empty reshuffles the centre pile into a new el
+  carta; if both are empty there is nothing to draw. What happens when both are empty
+  mid-turn is still handled by drawing only when possible.
 - **Q-4**: next round: Man3a restarts at 71 or keeps the last requirement?
 - **Q-5**: can a meld contain only 1 normal card + Jokers (e.g. 5♥ + 2 Jokers = set)?
   Can a Joker be thrown on a normal turn (not at Farcha)?
@@ -189,7 +218,7 @@ A meld is 3 or more cards laid face up on the Tapis.
   for the target vote with 4 real players? Jarey rotation direction to confirm.
 
 ### IMPLEMENTED IN THE EXISTING FILES (v1 / v2) — reference only
-Deck, deal, turn loop, draw, take top discard (dropped: [C] no discard draw), return
+Deck, deal, turn loop, draw, take top discard (now limited to Man3a/Farcha), return
 taken card, meld validation, best meld solver, Man3a, add to melds, throw, closing,
 Joker +50 popup, settlement, X marks, target vote, match end, 3 bots, local cups/stats,
 animations toggle. Known old bugs: A = 11 in score, Joker closing allowed, 100 points

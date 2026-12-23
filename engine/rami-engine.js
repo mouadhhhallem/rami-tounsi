@@ -77,15 +77,31 @@ export function shuffle(deck, rng = Math.random) {
 //      until the dealer has 15 cards and every other player has 14.
 // `deck[0]` is the top of el carta (the stock). Returns { hands, stock }.
 export function deal(deck, dealer) {
+  const { hands, stock } = dealSequence(deck, dealer);
+  return { hands, stock };
+}
+
+// Same deal as deal(), plus `sequence`: every dealt card in order with its seat.
+// The UI plays the dealing animation from this list, so it never repeats the
+// deal order. 57 cards are dealt (dealer 3 first, then 2 by 2), 51 stay in stock.
+export function dealSequence(deck, dealer) {
   const stock = deck.slice();
   const hands = [[], [], [], []];
-  hands[dealer].push(...stock.splice(0, 3));
+  const sequence = [];
   const cap = (i) => (i === dealer ? HAND_SIZE.dealer : HAND_SIZE.other);
+  const take = (i, n) => {
+    for (let k = 0; k < n; k++) {
+      const card = stock.shift();
+      hands[i].push(card);
+      sequence.push({ seat: i, card });
+    }
+  };
+  take(dealer, 3);
   for (let p = 1; hands.some((h, i) => h.length < cap(i)); p++) {
     const i = (dealer + p) % 4;
-    if (hands[i].length < cap(i)) hands[i].push(...stock.splice(0, 2));
+    if (hands[i].length < cap(i)) take(i, 2);
   }
-  return { hands, stock };
+  return { hands, stock, sequence };
 }
 
 // ---------- Melds (bakou) ----------
@@ -253,10 +269,12 @@ export function nextMan3a(laidValue) {
 // - leftover cards can only be Jokers;
 // - the melds must contain at least one pure tierce;
 // - no 71-point minimum.
+// With `allowExtra: true`, a 15-card hand (after taking the last thrown card)
+// can also close by laying 14 cards as melds and throwing the closing card.
 // Returns { value, groups, closingCard, leftoverJokers } or null.
-export function findFarcha(hand) {
+export function findFarcha(hand, { allowExtra = false } = {}) {
   const n = hand.length;
-  if (n !== HAND_SIZE.other) return null;
+  if (n !== HAND_SIZE.other && !(allowExtra && n === HAND_SIZE.other + 1)) return null;
   let best = null;
   for (let closeIdx = 0; closeIdx < n; closeIdx++) {
     if (hand[closeIdx].j) continue;
@@ -296,10 +314,13 @@ export function resolveFrich(votes) {
 // Leftover Jokers of the winner: each one is given to one opponent (+100 each)
 // or put in the centre (+50 for each opponent).
 // gifts = { 1: n, 2: n, 3: n, centre: n } (seat numbers 1..3 = opponents).
-export function jokerGiftsValid(leftoverJokers, gifts = {}) {
+// `winner` is optional (default 0 = local player) so a bot winner can also give
+// a Joker to seat 0.
+export function jokerGiftsValid(leftoverJokers, gifts = {}, winner = 0) {
   let total = 0;
   for (const [key, count] of Object.entries(gifts)) {
-    if (key !== 'centre' && !['1', '2', '3'].includes(key)) return false;
+    const isOpponent = ['0', '1', '2', '3'].includes(key) && key !== String(winner);
+    if (key !== 'centre' && !isOpponent) return false;
     if (!Number.isInteger(count) || count < 0) return false;
     total += count;
   }

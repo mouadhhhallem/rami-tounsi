@@ -1,0 +1,15 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# Deploy with: Render Dashboard -> New + -> Blueprint -> pick this repo.
+# Free plan: the service sleeps after ~15 minutes idle; the first visit wakes it
+# (the game stays awake while anyone is connected to a table).
+services:
+  - type: web
+    name: dar-rami
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: RAMI_STATIC
+        value: /app

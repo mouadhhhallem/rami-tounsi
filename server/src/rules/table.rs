@@ -1,0 +1,952 @@
+// Authoritative round/turn state for the online server. Ported from
+// engine/rami-table.js; every intent validates the rules and clones the state.
+
+use crate::rules::cards::*;
+
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Meld {
+    pub owner: usize,
+    pub cards: Vec<Card>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FarchaOption {
+    pub seat: usize,
+    pub value: i32,
+    pub groups: Vec<Vec<Card>>,
+    pub closing_card: Card,
+    pub leftover_jokers: Vec<Card>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via_take: Option<bool>,
+}
+
+impl FarchaOption {
+    fn from_farcha(seat: usize, f: Farcha, via_take: bool) -> Self {
+        FarchaOption {
+            seat,
+            value: f.value,
+            groups: f.groups,
+            closing_card: f.closing_card,
+            leftover_jokers: f.leftover_jokers,
+            via_take: if via_take { Some(true) } else { None },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JokerPlan {
+    pub remaining: u32,
+    pub gifts: BTreeMap<String, u32>,
+    pub seat: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameState {
+    pub goal: u32,
+    pub scores: [i32; 4],
+    pub dealer: usize,
+    pub round: u32,
+    pub phase: String,
+    pub hands: [Vec<Card>; 4],
+    pub stock: Vec<Card>,
+    pub pile: Vec<Card>,
+    pub melds: Vec<Meld>,
+    pub opened: [bool; 4],
+    pub need: i32,
+    pub turn: usize,
+    pub jarey_first: bool,
+    pub drawn: bool,
+    pub farcha_laid: bool,
+    pub farcha_option: Option<FarchaOption>,
+    pub deuxieme: bool,
+    pub frich: bool,
+    pub frich_cancelled: bool,
+    pub joker_plan: Option<JokerPlan>,
+    pub over: bool,
+    pub winner: Option<usize>,
+    pub gifts: Option<BTreeMap<String, u32>>,
+    pub add: Option<[i32; 4]>,
+    pub match_over: bool,
+    pub champion: i32,
+    pub deal: Option<serde_json::Value>,
+    #[serde(default)]
+    pub deadline: u64,
+    #[serde(default)]
+    pub timer_total: u32,
+    #[serde(default)]
+    pub msg: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct EngineError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+fn fail(code: &'static str, message: &str) -> EngineError {
+    EngineError { code, message: message.to_string() }
+}
+
+type EResult<T> = Result<T, EngineError>;
+
+#[derive(Clone, Debug)]
+pub struct DrawOut {
+    pub state: GameState,
+    pub card: Card,
+    pub reshuffled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct TakeOut {
+    pub state: GameState,
+    pub card: Card,
+    pub opens: bool,
+    pub farcha: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct StageOut {
+    pub state: GameState,
+    pub action: &'static str,
+    pub value: i32,
+    pub groups: Vec<Vec<Card>>,
+    pub closing_card: Option<Card>,
+    pub leftover_jokers: Vec<Card>,
+    pub need: Option<i32>,
+}
+
+#[derive(Clone, Debug)]
+pub struct AddOut {
+    pub state: GameState,
+    pub added: Vec<Card>,
+    pub rejected: Vec<Card>,
+    pub meld_index: usize,
+}
+
+#[derive(Clone, Debug)]
+pub struct ThrowOut {
+    pub state: GameState,
+    pub card: Card,
+    pub was_jarey: bool,
+    pub closed: bool,
+    pub winner: Option<usize>,
+    pub deuxieme: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct GiftOut {
+    pub state: GameState,
+    pub kind: String,
+    pub remaining: u32,
+    pub done: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AutoAction {
+    pub kind: String,
+    pub card: Option<Card>,
+    pub reshuffled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct AutoOut {
+    pub state: GameState,
+    pub actions: Vec<AutoAction>,
+    pub passed: bool,
+    pub closed: bool,
+}
+
+// ---------- Small pure helpers ----------
+
+// Cards that can still be drawn: el carta, or the thrown pile reshuffled as a
+// new el carta when empty. Reshuffling the pile clears its Deuxième lock.
+fn pick_draw_card(s: &mut GameState, rng: &mut impl Rng) -> Option<Card> {
+    if !s.stock.is_empty() {
+        return s.stock.pop();
+    }
+    if !s.pile.is_empty() {
+        let pile = std::mem::take(&mut s.pile);
+        s.stock = shuffle(pile, rng);
+        s.deuxieme = false;
+        return s.stock.pop();
+    }
+    None
+}
+
+fn must_draw(s: &GameState) -> bool {
+    !s.jarey_first && !s.drawn && !s.farcha_laid && (!s.stock.is_empty() || !s.pile.is_empty())
+}
+
+fn lay_groups(s: &mut GameState, seat: usize, groups: &[Vec<Card>]) {
+    for group in groups {
+        s.melds.push(Meld { owner: seat, cards: group.clone() });
+        let ids: Vec<u32> = group.iter().map(|c| c.id).collect();
+        s.hands[seat].retain(|c| !ids.contains(&c.id));
+    }
+}
+
+fn worst_card(hand: &[Card]) -> Option<Card> {
+    let normals: Vec<&Card> = hand.iter().filter(|c| !c.is_joker()).collect();
+    if normals.is_empty() {
+        return None;
+    }
+    let val = |c: &Card| -> i32 {
+        let links = hand
+            .iter()
+            .filter(|o| {
+                o.id != c.id
+                    && !o.is_joker()
+                    && ((o.rank() == c.rank() && o.suit() != c.suit())
+                        || (o.suit() == c.suit() && (o.rank() as i32 - c.rank() as i32).abs() == 1))
+            })
+            .count() as i32;
+        card_points(c.rank()) - 8 * links
+    };
+    normals
+        .iter()
+        .min_by_key(|c| (val(c), c.rank()))
+        .map(|c| (*c).clone())
+}
+
+fn bot_add_cards(s: &mut GameState, seat: usize) -> usize {
+    let mut added = 0usize;
+    let mut progress = true;
+    let mut guard = 0;
+    while progress && guard < 40 && s.hands[seat].len() > 1 {
+        guard += 1;
+        progress = false;
+        let hand = s.hands[seat].clone();
+        let mut candidates = hand.clone();
+        candidates.sort_by_key(|c| if c.is_joker() { 99 } else { card_points(c.rank()) });
+        'outer: for c in candidates {
+            let left_normals = s.hands[seat]
+                .iter()
+                .filter(|x| x.id != c.id && !x.is_joker())
+                .count();
+            if left_normals == 0 {
+                continue;
+            }
+            for m in s.melds.iter_mut() {
+                let mut test = m.cards.clone();
+                test.push(c.clone());
+                if score_meld(&test) > 0 {
+                    m.cards.push(c.clone());
+                    s.hands[seat].retain(|x| x.id != c.id);
+                    added += 1;
+                    progress = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    added
+}
+
+fn begin_turn(s: &mut GameState) {
+    s.drawn = false;
+    s.farcha_laid = false;
+    s.farcha_option = None;
+    if s.phase != "play" || s.over {
+        return;
+    }
+    if !s.jarey_first {
+        let p = s.turn;
+        if s.hands[p].len() == HAND_SIZE_OTHER {
+            if let Some(f) = find_farcha(&s.hands[p], false) {
+                s.farcha_option = Some(FarchaOption::from_farcha(p, f, false));
+            }
+        }
+    }
+}
+
+fn close_round(s: &mut GameState, winner: usize) {
+    s.over = true;
+    s.phase = "roundOver".to_string();
+    s.winner = Some(winner);
+    s.farcha_option = None;
+    s.farcha_laid = false;
+    let leftovers: Vec<Card> = s.hands[winner].iter().filter(|c| c.is_joker()).cloned().collect();
+    s.hands[winner] = leftovers;
+    let total = s.hands[winner].len() as u32;
+    if total > 0 {
+        s.joker_plan = Some(JokerPlan { remaining: total, gifts: BTreeMap::new(), seat: winner });
+    } else {
+        s.joker_plan = None;
+        finish_round(s, &BTreeMap::new());
+    }
+}
+
+fn finish_round(s: &mut GameState, gifts: &BTreeMap<String, u32>) {
+    s.joker_plan = None;
+    s.gifts = Some(gifts.clone());
+    let winner = s.winner.unwrap_or(0);
+    let add = settlement(&s.hands, &s.opened, winner, gifts);
+    s.add = Some(add);
+    for i in 0..4 {
+        s.scores[i] += add[i];
+    }
+    s.match_over = is_match_over(&s.scores, s.goal);
+    s.champion = if s.match_over { match_champion(&s.scores) } else { -1 };
+    s.phase = "roundOver".to_string();
+    s.over = true;
+}
+
+// ---------- Match and deal ----------
+
+pub fn create_match(goal: u32, rng: &mut impl Rng) -> GameState {
+    let dealer = rng.gen_range(0..4usize);
+    GameState {
+        goal,
+        scores: [0; 4],
+        dealer,
+        round: 0,
+        phase: "idle".to_string(),
+        hands: std::array::from_fn(|_| Vec::new()),
+        stock: Vec::new(),
+        pile: Vec::new(),
+        melds: Vec::new(),
+        opened: [false; 4],
+        need: INITIAL_MAN3A,
+        turn: dealer,
+        jarey_first: true,
+        drawn: false,
+        farcha_laid: false,
+        farcha_option: None,
+        deuxieme: false,
+        frich: false,
+        frich_cancelled: false,
+        joker_plan: None,
+        over: false,
+        winner: None,
+        gifts: None,
+        add: None,
+        match_over: false,
+        champion: -1,
+        deal: None,
+        deadline: 0,
+        timer_total: 45,
+        msg: String::new(),
+    }
+}
+
+pub fn begin_round(m: &GameState, rng: &mut impl Rng) -> GameState {
+    let mut s = m.clone();
+    s.round += 1;
+    let deck = shuffle(build_deck(), rng);
+    let (hands, stock) = deal(deck, s.dealer);
+    s.hands = hands;
+    s.stock = stock;
+    s.pile = Vec::new();
+    s.melds = Vec::new();
+    s.opened = [false; 4];
+    s.need = INITIAL_MAN3A;
+    s.turn = s.dealer;
+    s.jarey_first = true;
+    s.drawn = false;
+    s.farcha_laid = false;
+    s.farcha_option = None;
+    s.deuxieme = false;
+    s.frich = false;
+    s.joker_plan = None;
+    s.over = false;
+    s.winner = None;
+    s.gifts = None;
+    s.add = None;
+    s.match_over = false;
+    s.champion = -1;
+    s.phase = "dealing".to_string();
+    s.deal = None;
+    s
+}
+
+pub fn finish_dealing(state: &GameState) -> EResult<GameState> {
+    if state.phase != "dealing" {
+        return Err(fail("not_dealing", "The cards are not being dealt."));
+    }
+    let mut s = state.clone();
+    s.deal = None;
+    if s.round == 1 && !s.frich_cancelled {
+        s.phase = "frich".to_string();
+        s.frich = true;
+        return Ok(s);
+    }
+    s.frich_cancelled = false;
+    s.frich = false;
+    s.phase = "play".to_string();
+    begin_turn(&mut s);
+    Ok(s)
+}
+
+// Online rounds skip the client dealing animation: deal then jump straight to
+// the frich vote (round 1) or play.
+pub fn begin_round_online(m: &GameState, rng: &mut impl Rng) -> EResult<GameState> {
+    let dealt = begin_round(m, rng);
+    finish_dealing(&dealt)
+}
+
+pub struct FrichOut {
+    pub state: GameState,
+    pub cancelled: bool,
+}
+
+pub fn frich_vote(state: &GameState, votes: &[bool; 4], rng: &mut impl Rng) -> EResult<FrichOut> {
+    if state.phase != "frich" || !state.frich {
+        return Err(fail("not_frich", "There is no frich vote now."));
+    }
+    if resolve_frich(votes) {
+        let mut s = state.clone();
+        s.frich = false;
+        s.frich_cancelled = true;
+        s.dealer = (s.dealer + 1) % 4;
+        s.round = s.round.saturating_sub(1);
+        s.phase = "idle".to_string();
+        let next = begin_round(&s, rng);
+        Ok(FrichOut { state: next, cancelled: true })
+    } else {
+        let mut s = state.clone();
+        s.frich = false;
+        s.phase = "play".to_string();
+        begin_turn(&mut s);
+        Ok(FrichOut { state: s, cancelled: false })
+    }
+}
+
+pub fn next_round(state: &GameState, rng: &mut impl Rng) -> EResult<GameState> {
+    if state.match_over {
+        return Err(fail("match_over", "The match is over."));
+    }
+    if state.phase != "roundOver" || state.joker_plan.is_some() {
+        return Err(fail("round_not_over", "The round is not over."));
+    }
+    let mut s = state.clone();
+    s.dealer = (s.dealer + 1) % 4;
+    Ok(begin_round(&s, rng))
+}
+
+// ---------- Draw ----------
+
+pub fn draw(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<DrawOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    if state.jarey_first {
+        return Err(fail("jarey_throw_first", "You are El Jarey: throw one card first (no draw)."));
+    }
+    if state.farcha_laid {
+        return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
+    }
+    if state.drawn {
+        return Err(fail("already_drawn", "You already drew from el carta. Throw one card or lay melds."));
+    }
+    let mut s = state.clone();
+    let reshuffled = s.stock.is_empty() && !s.pile.is_empty();
+    let card = pick_draw_card(&mut s, rng)
+        .ok_or_else(|| fail("stock_empty", "El carta is empty. Throw a card."))?;
+    s.hands[seat].push(card.clone());
+    s.drawn = true;
+    s.farcha_option = None;
+    Ok(DrawOut { state: s, card, reshuffled })
+}
+
+// ---------- Take latest thrown card ----------
+
+struct TakeCheck {
+    card: Card,
+    opening: Option<Split>,
+    farcha: Option<Farcha>,
+}
+
+fn take_check(state: &GameState, seat: usize) -> EResult<TakeCheck> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    if state.jarey_first {
+        return Err(fail("jarey_throw_first", "You are El Jarey: throw one card first (no draw)."));
+    }
+    if state.farcha_laid {
+        return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
+    }
+    if state.drawn {
+        return Err(fail("already_drawn", "You already drew this turn. Throw one card or lay melds."));
+    }
+    let card = state
+        .pile
+        .last()
+        .cloned()
+        .ok_or_else(|| fail("no_discard", "There is no thrown card to take."))?;
+    if state.deuxieme {
+        return Err(fail("deuxieme", "Deuxième: the thrower still holds the twin card, so it cannot be taken."));
+    }
+    let mut new_hand = state.hands[seat].clone();
+    new_hand.push(card.clone());
+    let opening = if !state.opened[seat] {
+        find_best_opening(&new_hand, state.need)
+    } else {
+        None
+    };
+    let farcha = find_farcha(&new_hand, true);
+    if opening.is_none() && farcha.is_none() {
+        return Err(fail(
+            "take_not_useful",
+            "Take the last thrown card only when it lets you lay Man3a or declare Farcha.",
+        ));
+    }
+    Ok(TakeCheck { card, opening, farcha })
+}
+
+pub fn take_discard(state: &GameState, seat: usize) -> EResult<TakeOut> {
+    let r = take_check(state, seat)?;
+    let mut s = state.clone();
+    let card = s.pile.pop().unwrap_or_else(|| r.card.clone());
+    s.hands[seat].push(card.clone());
+    s.drawn = true;
+    s.deuxieme = false;
+    let opens = r.opening.is_some();
+    let farcha = r.farcha.is_some();
+    s.farcha_option = r.farcha.map(|f| FarchaOption::from_farcha(seat, f, true));
+    Ok(TakeOut { state: s, card, opens, farcha })
+}
+
+// ---------- Melds, Man3a, Farcha ----------
+
+pub fn stage_meld(state: &GameState, seat: usize, card_ids: &[u32]) -> EResult<StageOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+
+    let farcha_ready = state.farcha_option.as_ref().is_some_and(|f| {
+        f.seat == seat && (!state.drawn || (f.via_take == Some(true) && state.drawn))
+    });
+    if farcha_ready {
+        let f = state.farcha_option.clone().unwrap();
+        let via_take = f.via_take == Some(true);
+        let expected = if via_take { HAND_SIZE_OTHER + 1 } else { HAND_SIZE_OTHER };
+        if state.hands[seat].len() != expected {
+            return Err(fail(
+                "farcha_hand",
+                if via_take { "Farcha after taking needs a 15-card hand." } else { "Farcha needs a 14-card hand." },
+            ));
+        }
+        let mut s = state.clone();
+        lay_groups(&mut s, seat, &f.groups);
+        s.opened[seat] = true;
+        s.farcha_option = None;
+        s.farcha_laid = true;
+        return Ok(StageOut {
+            state: s,
+            action: "farcha",
+            value: f.value,
+            groups: f.groups,
+            closing_card: Some(f.closing_card),
+            leftover_jokers: f.leftover_jokers,
+            need: None,
+        });
+    }
+
+    if state.jarey_first {
+        return Err(fail("jarey_throw_first", "You are El Jarey: throw one card first."));
+    }
+    if state.farcha_laid {
+        return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
+    }
+    if must_draw(state) {
+        return Err(fail("must_draw", "Draw from el carta first: drag its top card into your hand."));
+    }
+
+    let mut s = state.clone();
+    let hand = s.hands[seat].clone();
+    let ids: HashSet<u32> = card_ids.iter().copied().collect();
+    let cards: Vec<Card> = hand.iter().filter(|c| ids.contains(&c.id)).cloned().collect();
+    if cards.is_empty() {
+        return Err(fail("no_cards", "No cards selected."));
+    }
+    if cards.len() >= hand.len() {
+        return Err(fail("keep_one_card", "Keep at least one card in hand to close."));
+    }
+
+    let opened = s.opened[seat];
+    let r = find_best_meld_split(
+        &cards,
+        SplitOpts { exact: true, require_pure_trise: !opened, must_keep: false },
+    );
+    if r.value <= 0 {
+        return Err(fail("not_a_meld", "No valid meld yet."));
+    }
+    if !opened {
+        if r.value < s.need {
+            return Err(fail(
+                "below_man3a",
+                &format!(
+                    "Staged {} pts. You need {} more to open (Man3a {}, pure trise).",
+                    r.value,
+                    s.need - r.value,
+                    s.need
+                ),
+            ));
+        }
+        lay_groups(&mut s, seat, &r.groups);
+        s.opened[seat] = true;
+        s.need = next_man3a(r.value);
+        let need = s.need;
+        return Ok(StageOut {
+            state: s,
+            action: "man3a",
+            value: r.value,
+            groups: r.groups,
+            closing_card: None,
+            leftover_jokers: vec![],
+            need: Some(need),
+        });
+    }
+    lay_groups(&mut s, seat, &r.groups);
+    Ok(StageOut {
+        state: s,
+        action: "melds",
+        value: r.value,
+        groups: r.groups,
+        closing_card: None,
+        leftover_jokers: vec![],
+        need: None,
+    })
+}
+
+pub fn add_to_meld(state: &GameState, seat: usize, meld_index: usize, card_ids: &[u32]) -> EResult<AddOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    if must_draw(state) {
+        return Err(fail("must_draw", "Draw from el carta first."));
+    }
+    if !state.opened[seat] {
+        return Err(fail("must_open", "Do Man3a first. Then you can add cards to any meld on the Tapis."));
+    }
+    if state.farcha_laid {
+        return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
+    }
+    if meld_index >= state.melds.len() {
+        return Err(fail("no_meld", "No meld there."));
+    }
+    let mut s = state.clone();
+    let ids: HashSet<u32> = card_ids.iter().copied().collect();
+    let cards: Vec<Card> = s.hands[seat].iter().filter(|c| ids.contains(&c.id)).cloned().collect();
+    let mut added = Vec::new();
+    let mut rejected = Vec::new();
+    for card in cards {
+        if s.hands[seat].len() < 2 {
+            rejected.push(card);
+            continue;
+        }
+        let mut test = s.melds[meld_index].cards.clone();
+        test.push(card.clone());
+        if score_meld(&test) <= 0 {
+            rejected.push(card);
+            continue;
+        }
+        s.melds[meld_index].cards.push(card.clone());
+        s.hands[seat].retain(|c| c.id != card.id);
+        added.push(card);
+    }
+    if added.is_empty() {
+        return Err(fail("card_does_not_fit", "That card does not fit this meld."));
+    }
+    Ok(AddOut { state: s, added, rejected, meld_index })
+}
+
+// ---------- Throw, pass, close ----------
+
+pub fn throw_card(state: &GameState, seat: usize, card_id: u32) -> EResult<ThrowOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    let card = state.hands[seat]
+        .iter()
+        .find(|c| c.id == card_id)
+        .cloned()
+        .ok_or_else(|| fail("not_in_hand", "That card is not in your hand."))?;
+    if card.is_joker() {
+        return Err(fail("joker_cannot_throw", "A Joker cannot be thrown. Close with a normal card."));
+    }
+    if must_draw(state) {
+        return Err(fail("must_draw", "Draw from el carta first: drag its top card into your hand."));
+    }
+    let mut s = state.clone();
+    let was_jarey = s.jarey_first;
+    s.hands[seat].retain(|c| c.id != card_id);
+    s.pile.push(card.clone());
+    let rest = s.hands[seat].clone();
+    s.deuxieme = !card.is_joker()
+        && rest
+            .iter()
+            .any(|c| !c.is_joker() && c.suit() == card.suit() && c.rank() == card.rank());
+    s.drawn = false;
+    s.farcha_laid = false;
+    s.farcha_option = None;
+    if s.jarey_first {
+        s.jarey_first = false;
+    }
+    if !rest.iter().any(|c| !c.is_joker()) {
+        close_round(&mut s, seat);
+        return Ok(ThrowOut {
+            state: s,
+            card,
+            was_jarey,
+            closed: true,
+            winner: Some(seat),
+            deuxieme: false,
+        });
+    }
+    s.turn = (s.turn + 1) % 4;
+    begin_turn(&mut s);
+    let deuxieme = s.deuxieme;
+    Ok(ThrowOut { state: s, card, was_jarey, closed: false, winner: None, deuxieme })
+}
+
+pub fn pass_turn(state: &GameState) -> EResult<GameState> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    let mut s = state.clone();
+    s.turn = (s.turn + 1) % 4;
+    begin_turn(&mut s);
+    Ok(s)
+}
+
+// ---------- Leftover Jokers ----------
+
+pub fn gift_joker(state: &GameState, kind: &str) -> EResult<GiftOut> {
+    let plan = state
+        .joker_plan
+        .clone()
+        .ok_or_else(|| fail("no_joker_plan", "There is no Joker to give."))?;
+    let mut s = state.clone();
+    let winner = s.winner.unwrap_or(0);
+    let mut gifts = plan.gifts.clone();
+    *gifts.entry(kind.to_string()).or_insert(0) += 1;
+    let leftover = s.hands[winner].iter().filter(|c| c.is_joker()).count();
+    if !joker_gifts_valid(leftover, &gifts, winner) {
+        return Err(fail("invalid_gift", "That Joker gift is not valid."));
+    }
+    let remaining = plan.remaining.saturating_sub(1);
+    let done = remaining == 0;
+    if done {
+        finish_round(&mut s, &gifts);
+    } else {
+        if let Some(p) = s.joker_plan.as_mut() {
+            p.gifts = gifts;
+            p.remaining = remaining;
+        }
+    }
+    Ok(GiftOut { state: s, kind: kind.to_string(), remaining, done })
+}
+
+// Server bot policy (not a table rule): give to the lowest-score opponent.
+pub fn auto_gift_joker(state: &GameState) -> EResult<GiftOut> {
+    if state.joker_plan.is_none() {
+        return Err(fail("no_joker_plan", "There is no Joker to give."));
+    }
+    let winner = state.winner.unwrap_or(0);
+    let mut others: Vec<usize> = (0..4).filter(|i| *i != winner).collect();
+    others.sort_by_key(|i| (state.scores[*i], *i));
+    gift_joker(state, &others[0].to_string())
+}
+
+// ---------- Bot choices (pure, engine-driven) ----------
+
+pub fn bot_farcha(state: &GameState, seat: usize) -> EResult<StageOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    let f = match &state.farcha_option {
+        Some(f) if f.seat == seat => f.clone(),
+        _ => return Err(fail("no_farcha", "Farcha is not possible.")),
+    };
+    let mut s = state.clone();
+    lay_groups(&mut s, seat, &f.groups);
+    s.hands[seat] = f.leftover_jokers.clone();
+    s.pile.push(f.closing_card.clone());
+    s.opened[seat] = true;
+    s.farcha_option = None;
+    s.farcha_laid = false;
+    close_round(&mut s, seat);
+    Ok(StageOut {
+        state: s,
+        action: "farcha",
+        value: f.value,
+        groups: f.groups,
+        closing_card: Some(f.closing_card),
+        leftover_jokers: f.leftover_jokers,
+        need: None,
+    })
+}
+
+pub struct BotLayOut {
+    pub state: GameState,
+    pub opened: bool,
+    pub laid: bool,
+    pub added: usize,
+    pub value: i32,
+}
+
+pub fn bot_lay(state: &GameState, seat: usize) -> EResult<BotLayOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    if state.jarey_first {
+        return Err(fail("jarey_throw_first", "El Jarey throws first."));
+    }
+    if must_draw(state) {
+        return Err(fail("must_draw", "Draw from el carta first."));
+    }
+    let mut s = state.clone();
+    let mut opened = false;
+    let mut laid = false;
+    let mut value = 0i32;
+    if !s.opened[seat] {
+        if let Some(open) = find_best_opening(&s.hands[seat], s.need) {
+            lay_groups(&mut s, seat, &open.groups);
+            s.opened[seat] = true;
+            s.need = next_man3a(open.value);
+            opened = true;
+            laid = true;
+            value = open.value;
+        }
+    } else {
+        let extra = find_best_meld_split(
+            &s.hands[seat],
+            SplitOpts { exact: false, require_pure_trise: false, must_keep: true },
+        );
+        if extra.value > 0 {
+            let laid_ids: HashSet<u32> = extra.groups.iter().flatten().map(|c| c.id).collect();
+            let left_normal = s.hands[seat]
+                .iter()
+                .any(|c| !laid_ids.contains(&c.id) && !c.is_joker());
+            if left_normal {
+                lay_groups(&mut s, seat, &extra.groups);
+                laid = true;
+                value = extra.value;
+            }
+        }
+    }
+    let added = if s.opened[seat] { bot_add_cards(&mut s, seat) } else { 0 };
+    Ok(BotLayOut { state: s, opened, laid, added, value })
+}
+
+pub struct BotDiscardOut {
+    pub state: GameState,
+    pub card_id: Option<u32>,
+    pub card: Option<Card>,
+    pub passed: bool,
+}
+
+pub fn bot_discard(state: &GameState, seat: usize) -> EResult<BotDiscardOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    if must_draw(state) {
+        return Err(fail("must_draw", "Draw from el carta first."));
+    }
+    let mut s = state.clone();
+    let mut card = worst_card(&s.hands[seat]);
+    if card.is_none() {
+        let hand = s.hands[seat].clone();
+        for c in hand {
+            let mut placed = false;
+            for m in s.melds.iter_mut() {
+                let mut test = m.cards.clone();
+                test.push(c.clone());
+                if score_meld(&test) > 0 {
+                    m.cards.push(c.clone());
+                    s.hands[seat].retain(|x| x.id != c.id);
+                    placed = true;
+                    break;
+                }
+            }
+            if placed {
+                break;
+            }
+        }
+        card = worst_card(&s.hands[seat]);
+    }
+    if let Some(c) = card {
+        Ok(BotDiscardOut { state: s, card_id: Some(c.id), card: Some(c), passed: false })
+    } else {
+        Ok(BotDiscardOut { state: s, card_id: None, card: None, passed: true })
+    }
+}
+
+// Timeout: draw if needed, then throw a random normal card (never smart play).
+pub fn auto_play(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<AutoOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    let actions: Vec<AutoAction> = Vec::new();
+    let mut actions = actions;
+    let mut s = state.clone();
+    if !s.jarey_first
+        && !s.drawn
+        && !s.farcha_laid
+        && s.joker_plan.is_none()
+        && (!s.stock.is_empty() || !s.pile.is_empty())
+    {
+        match draw(&s, seat, rng) {
+            Ok(d) => {
+                s = d.state;
+                actions.push(AutoAction { kind: "draw".to_string(), card: Some(d.card), reshuffled: d.reshuffled });
+            }
+            Err(e) => {
+                if e.code != "stock_empty" {
+                    return Err(e);
+                }
+            }
+        }
+    }
+    let normals: Vec<Card> = s.hands[seat].iter().filter(|c| !c.is_joker()).cloned().collect();
+    let picked: Card;
+    if !normals.is_empty() {
+        let idx = ((rng.gen::<f64>() * normals.len() as f64) as usize).min(normals.len() - 1);
+        picked = normals[idx].clone();
+    } else {
+        // Only Jokers left: pass without smart play (timeout never lays melds
+        // or gifts Jokers away for the player).
+        let p = pass_turn(&s)?;
+        return Ok(AutoOut { state: p, actions, passed: true, closed: false });
+    }
+    let t = throw_card(&s, seat, picked.id)?;
+    actions.push(AutoAction { kind: "throw".to_string(), card: Some(t.card.clone()), reshuffled: false });
+    Ok(AutoOut { state: t.state, actions, passed: false, closed: t.closed })
+}

@@ -1,0 +1,1050 @@
+﻿// Dar Rami online server: Rust + Axum WebSocket rooms, authoritative game state,
+// server-side turn clocks, house bots for empty seats, and static file serving.
+
+mod room;
+mod rules;
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::State;
+use axum::response::IntoResponse;
+use axum::routing::get;
+use axum::Router;
+use futures_util::{SinkExt, StreamExt};
+use rand::{Rng, SeedableRng};
+use room::*;
+use rules::*;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, Mutex};
+use tower_http::services::ServeDir;
+
+const TURN_MS: u64 = 45_000;
+
+struct AppState {
+    rooms: Mutex<HashMap<String, Room>>,
+    next_conn: AtomicU64,
+}
+
+type Shared = Arc<AppState>;
+
+#[derive(Clone, Copy)]
+enum SchedKind {
+    Bot,
+    TurnTimeout,
+    FrichTimeout,
+    GiftTimeout,
+}
+
+struct Commit {
+    outbox: Vec<(Tx, String)>,
+    epoch: u64,
+    sched: Option<(Duration, SchedKind)>,
+}
+
+fn send_outbox(outbox: Vec<(Tx, String)>) {
+    for (tx, text) in outbox {
+        let _ = tx.send(text);
+    }
+}
+
+fn finish_commit(state: &Shared, code: &str, commit: Commit) {
+    send_outbox(commit.outbox);
+    if let Some((delay, kind)) = commit.sched {
+        spawn_schedule(state.clone(), code.to_string(), commit.epoch, delay, kind);
+    }
+}
+
+fn send_json(tx: &Tx, value: Value) {
+    let _ = tx.send(value.to_string());
+}
+
+fn send_err(tx: &Tx, code: &str, message: &str) {
+    send_json(tx, json!({"type":"error","code":code,"message":message}));
+}
+
+fn commit_state(room: &mut Room, bump: bool) -> Commit {
+    let outbox = state_outbox(room);
+    if bump {
+        room.epoch += 1;
+        let sched = next_schedule(room);
+        Commit { outbox, epoch: room.epoch, sched }
+    } else {
+        Commit { outbox, epoch: room.epoch, sched: None }
+    }
+}
+
+fn commit_lobby(room: &mut Room) -> Commit {
+    Commit { outbox: lobby_outbox(room), epoch: room.epoch, sched: None }
+}
+
+fn arm_clock(g: &mut GameState) {
+    g.timer_total = 45;
+    if g.phase == "frich" || (g.phase == "play" && !g.over) {
+        g.deadline = now_ms() + TURN_MS;
+    } else {
+        g.deadline = 0;
+    }
+}
+
+fn next_schedule(room: &Room) -> Option<(Duration, SchedKind)> {
+    if !room.started {
+        return None;
+    }
+    let g = room.game.as_ref()?;
+    if g.phase == "frich" {
+        let left = g.deadline.saturating_sub(now_ms());
+        return Some((Duration::from_millis(left.max(1)), SchedKind::FrichTimeout));
+    }
+    if g.joker_plan.is_some() {
+        return Some((Duration::from_secs(45), SchedKind::GiftTimeout));
+    }
+    if g.phase == "play" && !g.over {
+        if room.is_bot_seat(g.turn) {
+            let ms = 700 + (room.epoch % 4) * 130;
+            return Some((Duration::from_millis(ms), SchedKind::Bot));
+        }
+        let left = g.deadline.saturating_sub(now_ms());
+        return Some((Duration::from_millis(left.max(1)), SchedKind::TurnTimeout));
+    }
+    None
+}
+
+fn spawn_schedule(state: Shared, code: String, epoch: u64, delay: Duration, kind: SchedKind) {
+    tokio::spawn(async move {
+        tokio::time::sleep(delay).await;
+        run_schedule(state, code, epoch, kind).await;
+    });
+}
+
+fn auto_gift_if_bot_winner(room: &mut Room) {
+    let mut guard = 0;
+    loop {
+        guard += 1;
+        if guard > 8 {
+            break;
+        }
+        let Some(g) = room.game.clone() else { break };
+        let Some(plan) = &g.joker_plan else { break };
+        if !room.is_bot_seat(plan.seat) {
+            break;
+        }
+        match auto_gift_joker(&g) {
+            Ok(out) => room.game = Some(out.state),
+            Err(_) => break,
+        }
+    }
+}
+
+fn resolve_frich_room(room: &mut Room, rng: &mut impl Rng) -> Result<(), EngineError> {
+    let mut votes = [false; 4];
+    for i in 0..4 {
+        votes[i] = match room.frich_votes[i] {
+            Some(v) => v,
+            None if room.is_bot_seat(i) => rng.gen::<f64>() < 0.2,
+            None => false,
+        };
+    }
+    let g = room.game.clone().ok_or_else(|| EngineError { code: "no_game", message: "No game.".into() })?;
+    let out = frich_vote(&g, &votes, rng)?;
+    let mut next = out.state;
+    if out.cancelled {
+        if let Ok(done) = finish_dealing(&next) {
+            next = done;
+        }
+    }
+    arm_clock(&mut next);
+    room.game = Some(next);
+    room.frich_votes = [None; 4];
+    room.last_event = Some(json!({"kind":"frich","cancelled":out.cancelled}));
+    Ok(())
+}
+
+fn perform_bot_turn(room: &mut Room, rng: &mut impl Rng) -> Option<Value> {
+    let g = room.game.clone()?;
+    if g.phase != "play" || g.over {
+        return None;
+    }
+    let seat = g.turn;
+    if !room.is_bot_seat(seat) {
+        return None;
+    }
+    if g.farcha_option.as_ref().is_some_and(|f| f.seat == seat) {
+        if let Ok(out) = bot_farcha(&g, seat) {
+            room.game = Some(out.state);
+            auto_gift_if_bot_winner(room);
+            return Some(json!({"kind":"farcha","seat":seat,"value":out.value,"groups":out.groups}));
+        }
+    }
+    let mut state = g.clone();
+    let mut took = false;
+    if let Ok(t) = take_discard(&state, seat) {
+        state = t.state;
+        took = true;
+        if t.farcha && state.farcha_option.is_some() {
+            if let Ok(f) = bot_farcha(&state, seat) {
+                let mut next = f.state;
+                arm_clock(&mut next);
+                room.game = Some(next);
+                auto_gift_if_bot_winner(room);
+                return Some(json!({"kind":"farcha","seat":seat,"value":f.value,"groups":f.groups,"took":true}));
+            }
+        }
+    } else if let Ok(d) = draw(&state, seat, rng) {
+        state = d.state;
+    }
+    if let Ok(l) = bot_lay(&state, seat) {
+        state = l.state;
+    }
+    let pick = match bot_discard(&state, seat) {
+        Ok(p) => p,
+        Err(_) => {
+            room.game = Some(state);
+            return Some(json!({"kind":"pass","seat":seat,"took":took}));
+        }
+    };
+    if pick.card_id.is_none() {
+        if let Ok(mut next) = pass_turn(&pick.state) {
+            arm_clock(&mut next);
+            room.game = Some(next);
+            return Some(json!({"kind":"pass","seat":seat,"took":took}));
+        }
+        return None;
+    }
+    let thrown = match throw_card(&pick.state, seat, pick.card_id.unwrap()) {
+        Ok(t) => t,
+        Err(_) => return None,
+    };
+    let mut next = thrown.state;
+    arm_clock(&mut next);
+    room.game = Some(next);
+    if thrown.closed {
+        auto_gift_if_bot_winner(room);
+    }
+    Some(json!({
+        "kind": "throw",
+        "seat": seat,
+        "card": thrown.card,
+        "deuxieme": thrown.deuxieme,
+        "closed": thrown.closed,
+        "took": took,
+        "winner": thrown.winner
+    }))
+}
+
+async fn run_schedule(state: Shared, code: String, epoch: u64, kind: SchedKind) {
+    let commit: Option<Commit> = {
+        let mut rooms = state.rooms.lock().await;
+        let Some(room) = rooms.get_mut(&code) else { return };
+        if room.epoch != epoch || !room.started {
+            return;
+        }
+        let mut rng = rand::rngs::StdRng::from_entropy();
+        match kind {
+            SchedKind::FrichTimeout => {
+                let in_frich = room
+                    .game
+                    .as_ref()
+                    .is_some_and(|g| g.phase == "frich" && g.frich);
+                if !in_frich {
+                    return;
+                }
+                if resolve_frich_room(room, &mut rng).is_err() {
+                    return;
+                }
+                Some(commit_state(room, true))
+            }
+            SchedKind::TurnTimeout => {
+                let Some(g) = room.game.clone() else { return };
+                if g.phase != "play" || g.over || !room.is_human_seat(g.turn) {
+                    return;
+                }
+                let seat = g.turn;
+                let Ok(out) = auto_play(&g, seat, &mut rng) else { return };
+                let thrown = out
+                    .actions
+                    .iter()
+                    .find(|a| a.kind == "throw")
+                    .and_then(|a| a.card.clone());
+                let deux = !out.passed && out.state.deuxieme;
+                let mut next = out.state.clone();
+                arm_clock(&mut next);
+                room.game = Some(next);
+                let event = if out.passed {
+                    json!({"kind":"timeout","seat":seat,"passed":true})
+                } else {
+                    json!({
+                        "kind": "timeout",
+                        "seat": seat,
+                        "passed": false,
+                        "card": thrown,
+                        "deuxieme": deux,
+                        "closed": out.closed
+                    })
+                };
+                room.last_event = Some(event);
+                Some(commit_state(room, true))
+            }
+            SchedKind::Bot => {
+                let mut event = perform_bot_turn(room, &mut rng);
+                if event.is_none() {
+                    if let Some(g) = room.game.clone() {
+                        if g.phase == "play" && !g.over && room.is_bot_seat(g.turn) {
+                            let seat = g.turn;
+                            if let Ok(out) = auto_play(&g, seat, &mut rng) {
+                                let thrown = out
+                                    .actions
+                                    .iter()
+                                    .find(|a| a.kind == "throw")
+                                    .and_then(|a| a.card.clone());
+                                let mut next = out.state.clone();
+                                arm_clock(&mut next);
+                                room.game = Some(next);
+                                event = Some(if out.passed {
+                                    json!({"kind":"timeout","seat":seat,"passed":true})
+                                } else {
+                                    json!({
+                                        "kind": "timeout",
+                                        "seat": seat,
+                                        "passed": false,
+                                        "card": thrown,
+                                        "closed": out.closed,
+                                        "timeoutBot": true
+                                    })
+                                });
+                            }
+                        }
+                    }
+                }
+                let Some(ev) = event else { return };
+                room.last_event = Some(ev);
+                Some(commit_state(room, true))
+            }
+            SchedKind::GiftTimeout => {
+                let Some(g) = room.game.clone() else { return };
+                let Some(plan) = &g.joker_plan else { return };
+                if room.is_bot_seat(plan.seat) {
+                    auto_gift_if_bot_winner(room);
+                    return;
+                }
+                let seat = plan.seat;
+                let mut guard = 0;
+                let mut cur = g;
+                while cur.joker_plan.is_some() && guard < 8 {
+                    guard += 1;
+                    match auto_gift_joker(&cur) {
+                        Ok(out) => cur = out.state,
+                        Err(_) => break,
+                    }
+                }
+                room.game = Some(cur);
+                room.last_event = Some(json!({"kind":"giftTimeout","seat":seat}));
+                Some(commit_state(room, true))
+            }
+        }
+    };
+    if let Some(c) = commit {
+        finish_commit(&state, &code, c);
+    }
+}
+
+// ---------- Client connection state ----------
+
+struct Conn {
+    id: u64,
+    tx: Tx,
+    room: Option<String>,
+    seat: Option<usize>,
+    token: Option<String>,
+}
+
+fn err(code: &'static str, message: &str) -> EngineError {
+    EngineError { code, message: message.to_string() }
+}
+
+fn clean_name(v: Option<&Value>) -> String {
+    let raw = v.and_then(|x| x.as_str()).unwrap_or("").trim();
+    let cleaned: String = raw.chars().filter(|c| !c.is_control()).take(18).collect();
+    let cleaned = cleaned.trim().to_string();
+    if cleaned.is_empty() { "Guest".to_string() } else { cleaned }
+}
+
+fn valid_goal(v: Option<&Value>) -> u32 {
+    let g = v.and_then(|x| x.as_u64()).unwrap_or(TARGETS[0] as u64) as u32;
+    if TARGETS.contains(&g) { g } else { TARGETS[0] }
+}
+
+fn random_token() -> String {
+    let mut rng = rand::rngs::StdRng::from_entropy();
+    (0..24).map(|_| format!("{:x}", rng.gen_range(0..16u8))).collect()
+}
+
+fn random_code() -> String {
+    const CH: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let mut rng = rand::rngs::StdRng::from_entropy();
+    (0..4).map(|_| CH[rng.gen_range(0..CH.len())] as char).collect()
+}
+
+fn ids_from(msg: &Value) -> Vec<u32> {
+    let raw = msg
+        .get("ids")
+        .or_else(|| msg.get("cardIds"))
+        .cloned()
+        .unwrap_or(json!([]));
+    serde_json::from_value::<Vec<u32>>(raw).unwrap_or_default()
+}
+
+fn promote_host(room: &mut Room) {
+    let host_present = room
+        .seats
+        .iter()
+        .any(|s| s.as_ref().is_some_and(|p| !p.is_bot && p.token == room.host_token));
+    if !host_present {
+        if let Some(p) = room.seats.iter().flatten().find(|p| !p.is_bot) {
+            room.host_token = p.token.clone();
+        }
+    }
+}
+
+fn keep_or_arm(old: &GameState, next: &mut GameState, reset: bool) {
+    if reset || next.phase != old.phase || next.round != old.round || next.turn != old.turn {
+        arm_clock(next);
+    } else {
+        next.deadline = old.deadline;
+        next.timer_total = old.timer_total;
+    }
+}
+
+// ---------- Actions inside a started room ----------
+
+fn apply_action(
+    room: &mut Room,
+    seat: usize,
+    msg: &Value,
+    rng: &mut impl Rng,
+) -> Result<Commit, EngineError> {
+    if !room.started {
+        return Err(err("not_started", "The match has not started yet."));
+    }
+    if room.is_bot_seat(seat) {
+        return Err(err("bot_seat", "That seat is played by the house."));
+    }
+    let action = msg.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    if action == "reaction" {
+        let idx = msg.get("idx").and_then(|v| v.as_u64()).unwrap_or(0) % 5;
+        let mut out = Vec::new();
+        for s in 0..4 {
+            if let Some(p) = &room.seats[s] {
+                if !p.is_bot && p.connected {
+                    if let Some(tx) = &p.tx {
+                        out.push((
+                            tx.clone(),
+                            json!({"type": "reaction", "seat": local_seat(s, seat), "idx": idx}).to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        for spec in &room.spectators {
+            out.push((
+                spec.tx.clone(),
+                json!({"type": "reaction", "seat": seat, "idx": idx}).to_string(),
+            ));
+        }
+        return Ok(Commit { outbox: out, epoch: room.epoch, sched: None });
+    }
+    let g = room
+        .game
+        .clone()
+        .ok_or_else(|| err("no_game", "No game is running."))?;
+    room.last_active = now_ms();
+
+    match action {
+        "frich" => {
+            if g.phase != "frich" || !g.frich {
+                return Err(err("not_frich", "There is no frich vote now."));
+            }
+            let vote = msg.get("vote").and_then(|v| v.as_bool()).unwrap_or(false);
+            room.frich_votes[seat] = Some(vote);
+            let human_seats: Vec<usize> = (0..4).filter(|i| room.is_human_seat(*i)).collect();
+            let all_humans_voted = human_seats.iter().all(|i| room.frich_votes[*i].is_some());
+            let any_no = human_seats.iter().any(|i| room.frich_votes[*i] == Some(false));
+            if !any_no && !all_humans_voted {
+                room.last_event = Some(json!({"kind": "frich", "waiting": true, "seat": seat}));
+                return Ok(Commit { outbox: state_outbox(room), epoch: room.epoch, sched: None });
+            }
+            // Any human "no" ends the vote for play; all-human-yes lets the house seats roll.
+            let mut votes = [false; 4];
+            for i in 0..4 {
+                votes[i] = match room.frich_votes[i] {
+                    Some(v) => v,
+                    None => {
+                        if room.is_bot_seat(i) {
+                            rng.gen::<f64>() < 0.2
+                        } else {
+                            false
+                        }
+                    }
+                };
+            }
+            let out = frich_vote(&g, &votes, rng)?;
+            let mut next = out.state;
+            if out.cancelled {
+                if let Ok(done) = finish_dealing(&next) {
+                    next = done;
+                }
+            }
+            keep_or_arm(&g, &mut next, true);
+            room.game = Some(next);
+            room.frich_votes = [None; 4];
+            room.last_event = Some(json!({"kind": "frich", "cancelled": out.cancelled}));
+            Ok(commit_state(room, true))
+        }
+        "gift" => {
+            let plan = g
+                .joker_plan
+                .clone()
+                .ok_or_else(|| err("no_joker_plan", "There is no Joker to give."))?;
+            if plan.seat != seat {
+                return Err(err("not_your_joker", "Only the Farcha winner gives the leftover Jokers."));
+            }
+            let raw_kind = msg.get("kind").and_then(|v| v.as_str()).unwrap_or("centre");
+            // Clients see seats rotated (local 0 is themselves); gifts use the
+            // winner's local seat numbers, so map them back to actual seats.
+            let kind = if raw_kind == "centre" {
+                "centre".to_string()
+            } else if let Ok(local) = raw_kind.parse::<usize>() {
+                if local < 4 {
+                    ((seat + local) % 4).to_string()
+                } else {
+                    raw_kind.to_string()
+                }
+            } else {
+                raw_kind.to_string()
+            };
+            let out = gift_joker(&g, &kind)?;
+            let mut next = out.state;
+            keep_or_arm(&g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "gift",
+                "seat": seat,
+                "giftKind": raw_kind,
+                "remaining": out.remaining,
+                "done": out.done
+            }));
+            Ok(commit_state(room, true))
+        }
+        "nextRound" => {
+            if g.joker_plan.is_some() {
+                return Err(err("round_not_over", "Give the leftover Jokers first."));
+            }
+            if g.phase != "roundOver" {
+                return Err(err("round_not_over", "The round is not over yet."));
+            }
+            if g.match_over {
+                return Err(err("match_over", "The match is over. Start a new match."));
+            }
+            let dealt = next_round(&g, rng)?;
+            let mut next = finish_dealing(&dealt)?;
+            keep_or_arm(&g, &mut next, true);
+            room.game = Some(next);
+            room.frich_votes = [None; 4];
+            room.last_event = Some(json!({"kind": "nextRound"}));
+            Ok(commit_state(room, true))
+        }
+        "newMatch" => {
+            if room.host_seat() != Some(seat) {
+                return Err(err("not_host", "Only the host deals a new match."));
+            }
+            if let Some(gv) = msg.get("goal") {
+                room.goal = valid_goal(Some(gv));
+            }
+            let m = create_match(room.goal, rng);
+            let mut next = begin_round_online(&m, rng)?;
+            arm_clock(&mut next);
+            room.game = Some(next);
+            room.frich_votes = [None; 4];
+            room.last_event = Some(json!({"kind": "newMatch"}));
+            Ok(commit_state(room, true))
+        }
+        "draw" => {
+            let out = draw(&g, seat, rng)?;
+            let mut next = out.state;
+            keep_or_arm(&g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "draw",
+                "seat": seat,
+                "card": out.card,
+                "reshuffled": out.reshuffled
+            }));
+            Ok(commit_state(room, true))
+        }
+        "take" => {
+            let out = take_discard(&g, seat)?;
+            let mut next = out.state;
+            keep_or_arm(&g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "take",
+                "seat": seat,
+                "card": out.card,
+                "farcha": out.farcha
+            }));
+            Ok(commit_state(room, true))
+        }
+        "stage" => {
+            let ids = ids_from(msg);
+            let out = stage_meld(&g, seat, &ids)?;
+            let mut next = out.state;
+            keep_or_arm(&g, &mut next, false);
+            room.game = Some(next);
+            let mut ev = json!({
+                "kind": "stage",
+                "seat": seat,
+                "action": out.action,
+                "value": out.value,
+                "groups": out.groups
+            });
+            if let Some(c) = &out.closing_card {
+                ev["card"] = json!(c);
+            }
+            if let Some(n) = out.need {
+                ev["need"] = json!(n);
+            }
+            room.last_event = Some(ev);
+            Ok(commit_state(room, true))
+        }
+        "add" => {
+            let idx = msg.get("meldIndex").and_then(|v| v.as_u64()).unwrap_or(9999) as usize;
+            let ids = ids_from(msg);
+            let out = add_to_meld(&g, seat, idx, &ids)?;
+            let owner = out.state.melds[idx].owner;
+            let mut next = out.state;
+            keep_or_arm(&g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "add",
+                "seat": seat,
+                "owner": owner,
+                "meldIndex": idx,
+                "added": out.added
+            }));
+            Ok(commit_state(room, true))
+        }
+        "throw" => {
+            let card_id = msg
+                .get("cardId")
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| err("no_card", "No card chosen."))? as u32;
+            let out = throw_card(&g, seat, card_id)?;
+            let mut next = out.state;
+            let closed = out.closed;
+            let deuxieme = out.deuxieme;
+            let reset = closed;
+            keep_or_arm(&g, &mut next, reset);
+            room.game = Some(next);
+            if closed {
+                auto_gift_if_bot_winner(room);
+            }
+            room.last_event = Some(json!({
+                "kind": "throw",
+                "seat": seat,
+                "card": out.card,
+                "deuxieme": deuxieme,
+                "closed": closed,
+                "winner": out.winner
+            }));
+            Ok(commit_state(room, true))
+        }
+        "pass" => {
+            if g.phase != "play" || g.over {
+                return Err(err("not_playing", "The round is not in play."));
+            }
+            if g.turn != seat {
+                return Err(err("not_your_turn", "It is not your turn."));
+            }
+            if g.hands[seat].iter().any(|c| !c.is_joker()) {
+                return Err(err("must_play", "You still hold normal cards — draw and throw one."));
+            }
+            let mut next = pass_turn(&g)?;
+            keep_or_arm(&g, &mut next, true);
+            room.game = Some(next);
+            room.last_event = Some(json!({"kind": "pass", "seat": seat}));
+            Ok(commit_state(room, true))
+        }
+        other => Err(err("unknown_action", &format!("Unknown table action: {other}"))),
+    }
+}
+
+// ---------- Connection handlers ----------
+
+async fn leave_current(state: &Shared, conn: &mut Conn) {
+    let Some(code) = conn.room.take() else { return };
+    let id = conn.id;
+    let seat = conn.seat.take();
+    conn.token = None;
+    let mut rooms = state.rooms.lock().await;
+    let Some(room) = rooms.get_mut(&code) else { return };
+    room.last_active = now_ms();
+    if seat.is_none() {
+        room.spectators.retain(|s| s.conn_id != id);
+        return;
+    }
+    let seat = seat.unwrap();
+    let mine = room.seats[seat]
+        .as_ref()
+        .is_some_and(|p| p.conn_id == Some(id));
+    if !mine {
+        return;
+    }
+    if !room.started {
+        room.seats[seat] = None;
+        promote_host(room);
+        let empty = room.seats.iter().all(|s| s.is_none());
+        if empty {
+            rooms.remove(&code);
+            return;
+        }
+        let outbox = lobby_outbox(room);
+        drop(rooms);
+        send_outbox(outbox);
+    } else {
+        let name = room.seats[seat].as_ref().map(|p| p.name.clone()).unwrap_or_default();
+        room.seats[seat] = Some(Player {
+            token: String::new(),
+            name: format!("{name} (bot)"),
+            is_bot: true,
+            connected: true,
+            conn_id: None,
+            tx: None,
+        });
+        promote_host(room);
+        auto_gift_if_bot_winner(room);
+        room.last_event = Some(json!({"kind": "left", "seat": seat, "name": name}));
+        let commit = commit_state(room, true);
+        drop(rooms);
+        finish_commit(state, &code, commit);
+    }
+}
+
+async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
+    let typ = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    match typ {
+        "create" => {
+            leave_current(state, conn).await;
+            let name = clean_name(v.get("name"));
+            let goal = valid_goal(v.get("goal"));
+            let token = random_token();
+            let mut rooms = state.rooms.lock().await;
+            let mut code = random_code();
+            while rooms.contains_key(&code) {
+                code = random_code();
+            }
+            let mut room = Room::new(code.clone(), token.clone(), name, conn.tx.clone(), conn.id);
+            room.goal = goal;
+            let payload = lobby_payload(&room, 0).to_string();
+            rooms.insert(code.clone(), room);
+            drop(rooms);
+            conn.room = Some(code);
+            conn.seat = Some(0);
+            conn.token = Some(token);
+            let _ = conn.tx.send(payload);
+        }
+        "join" => {
+            leave_current(state, conn).await;
+            let code = v
+                .get("room")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_uppercase();
+            let name = clean_name(v.get("name"));
+            let token = v
+                .get("token")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
+            let mut rooms = state.rooms.lock().await;
+            let Some(room) = rooms.get_mut(&code) else {
+                send_err(&conn.tx, "no_room", "No table with that code. Check the link and try again.");
+                return;
+            };
+            room.last_active = now_ms();
+            if let Some(s) = room.seat_of_token(&token) {
+                if let Some(p) = room.seats[s].as_mut() {
+                    p.connected = true;
+                    p.conn_id = Some(conn.id);
+                    p.tx = Some(conn.tx.clone());
+                }
+                let lobby = lobby_payload(room, s).to_string();
+                let outbox = if room.started { state_outbox(room) } else { lobby_outbox(room) };
+                drop(rooms);
+                conn.room = Some(code);
+                conn.seat = Some(s);
+                conn.token = Some(token);
+                let _ = conn.tx.send(lobby);
+                send_outbox(outbox);
+                return;
+            }
+            if !room.started {
+                let free = (0..4).find(|i| room.seats[*i].is_none());
+                if let Some(s) = free {
+                    let tk = random_token();
+                    room.seats[s] = Some(Player {
+                        token: tk.clone(),
+                        name,
+                        is_bot: false,
+                        connected: true,
+                        conn_id: Some(conn.id),
+                        tx: Some(conn.tx.clone()),
+                    });
+                    let outbox = lobby_outbox(room);
+                    drop(rooms);
+                    conn.room = Some(code);
+                    conn.seat = Some(s);
+                    conn.token = Some(tk);
+                    send_outbox(outbox);
+                    return;
+                }
+            }
+            // Full table or match in progress: watch as a spectator.
+            room.spectators.push(Spectator { conn_id: conn.id, tx: conn.tx.clone() });
+            let payload = spectate_payload(room).to_string();
+            drop(rooms);
+            conn.room = Some(code);
+            conn.seat = None;
+            conn.token = None;
+            let _ = conn.tx.send(payload);
+        }
+        "start" => {
+            let Some(code) = conn.room.clone() else {
+                send_err(&conn.tx, "no_room", "Sit at a table first.");
+                return;
+            };
+            let Some(seat) = conn.seat else {
+                send_err(&conn.tx, "spectator", "Only seated players can start the match.");
+                return;
+            };
+            let goal_opt = v.get("goal").cloned();
+            let res: Result<Commit, EngineError> = {
+                let mut rooms = state.rooms.lock().await;
+                match rooms.get_mut(&code) {
+                    None => Err(err("no_room", "That table has closed.")),
+                    Some(room) => {
+                        if room.started {
+                            Err(err("already_started", "The match already started."))
+                        } else if room.host_seat() != Some(seat) {
+                            Err(err("not_host", "Only the host starts the match."))
+                        } else {
+                            if goal_opt.is_some() {
+                                room.goal = valid_goal(goal_opt.as_ref());
+                            }
+                            room.fill_bots();
+                            let mut rng = rand::rngs::StdRng::from_entropy();
+                            let m = create_match(room.goal, &mut rng);
+                            match begin_round_online(&m, &mut rng) {
+                                Ok(mut next) => {
+                                    arm_clock(&mut next);
+                                    room.game = Some(next);
+                                    room.started = true;
+                                    room.frich_votes = [None; 4];
+                                    room.last_event = Some(json!({"kind": "start"}));
+                                    Ok(commit_state(room, true))
+                                }
+                                Err(e) => Err(e),
+                            }
+                        }
+                    }
+                }
+            };
+            match res {
+                Ok(commit) => finish_commit(state, &code, commit),
+                Err(e) => send_err(&conn.tx, e.code, &e.message),
+            }
+        }
+        "setGoal" => {
+            let Some(code) = conn.room.clone() else { return };
+            let Some(seat) = conn.seat else { return };
+            let goal = valid_goal(v.get("goal"));
+            let outbox = {
+                let mut rooms = state.rooms.lock().await;
+                let Some(room) = rooms.get_mut(&code) else { return };
+                if room.started || room.host_seat() != Some(seat) {
+                    send_err(&conn.tx, "not_host", "Only the host sets the target before the deal.");
+                    return;
+                }
+                room.goal = goal;
+                lobby_outbox(room)
+            };
+            send_outbox(outbox);
+        }
+        "leave" => {
+            leave_current(state, conn).await;
+        }
+        "action" => {
+            let Some(code) = conn.room.clone() else {
+                send_err(&conn.tx, "no_room", "Sit at a table first.");
+                return;
+            };
+            let Some(seat) = conn.seat else {
+                send_err(&conn.tx, "spectator", "You are watching this table.");
+                return;
+            };
+            let mut rng = rand::rngs::StdRng::from_entropy();
+            let res = {
+                let mut rooms = state.rooms.lock().await;
+                match rooms.get_mut(&code) {
+                    Some(room) => apply_action(room, seat, v, &mut rng),
+                    None => Err(err("no_room", "That table has closed.")),
+                }
+            };
+            match res {
+                Ok(commit) => finish_commit(state, &code, commit),
+                Err(e) => send_err(&conn.tx, e.code, &e.message),
+            }
+        }
+        "ping" => send_json(&conn.tx, json!({"type": "pong"})),
+        _ => send_err(&conn.tx, "unknown", "Unknown message."),
+    }
+}
+
+async fn cleanup_conn(state: &Shared, conn: &mut Conn) {
+    let Some(code) = conn.room.take() else { return };
+    let id = conn.id;
+    let seat = conn.seat.take();
+    conn.token = None;
+    let mut rooms = state.rooms.lock().await;
+    let Some(room) = rooms.get_mut(&code) else { return };
+    room.last_active = now_ms();
+    if seat.is_none() {
+        room.spectators.retain(|s| s.conn_id != id);
+        return;
+    }
+    let seat = seat.unwrap();
+    let mine = room.seats[seat]
+        .as_ref()
+        .is_some_and(|p| p.conn_id == Some(id));
+    if !mine {
+        return;
+    }
+    if !room.started {
+        room.seats[seat] = None;
+        promote_host(room);
+        let empty = room.seats.iter().all(|s| s.is_none());
+        if empty {
+            rooms.remove(&code);
+            return;
+        }
+        let outbox = lobby_outbox(room);
+        drop(rooms);
+        send_outbox(outbox);
+    } else {
+        if let Some(p) = room.seats[seat].as_mut() {
+            p.connected = false;
+            p.conn_id = None;
+            p.tx = None;
+        }
+        let outbox = state_outbox(room);
+        drop(rooms);
+        send_outbox(outbox);
+    }
+}
+
+// ---------- WebSocket + HTTP ----------
+
+async fn handle_socket(socket: WebSocket, state: Shared) {
+    let id = state.next_conn.fetch_add(1, Ordering::SeqCst);
+    let (mut sink, mut stream) = socket.split();
+    let (tx, mut rx) = mpsc::unbounded_channel::<String>();
+    let writer = tokio::spawn(async move {
+        while let Some(text) = rx.recv().await {
+            if sink.send(Message::Text(text)).await.is_err() {
+                break;
+            }
+        }
+    });
+    let mut conn = Conn { id, tx, room: None, seat: None, token: None };
+    while let Some(Ok(msg)) = stream.next().await {
+        match msg {
+            Message::Text(text) => {
+                if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                    handle_message(&state, &mut conn, &v).await;
+                }
+            }
+            Message::Close(_) => break,
+            _ => {}
+        }
+    }
+    cleanup_conn(&state, &mut conn).await;
+    // Drop our sender so the writer can finish, then stop it.
+    conn.room = None;
+    drop(conn);
+    writer.abort();
+}
+
+async fn ws_handler(ws: WebSocketUpgrade, State(state): State<Shared>) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+async fn health(State(state): State<Shared>) -> impl IntoResponse {
+    let rooms = state.rooms.lock().await;
+    axum::Json(json!({"ok": true, "rooms": rooms.len()}))
+}
+
+fn static_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("RAMI_STATIC") {
+        if !p.trim().is_empty() {
+            return PathBuf::from(p);
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[tokio::main]
+async fn main() {
+    let port: u16 = std::env::var("PORT")
+        .ok()
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(4175);
+    let state = Arc::new(AppState {
+        rooms: Mutex::new(HashMap::new()),
+        next_conn: AtomicU64::new(1),
+    });
+    let janitor = state.clone();
+    tokio::spawn(async move {
+        let mut iv = tokio::time::interval(Duration::from_secs(300));
+        loop {
+            iv.tick().await;
+            let mut rooms = janitor.rooms.lock().await;
+            let now = now_ms();
+            rooms.retain(|_, r| {
+                let any_human = r
+                    .seats
+                    .iter()
+                    .any(|s| s.as_ref().is_some_and(|p| !p.is_bot && p.connected))
+                    || !r.spectators.is_empty();
+                any_human || now.saturating_sub(r.last_active) < 6 * 3600 * 1000
+            });
+        }
+    });
+    let app = Router::new()
+        .route("/api/health", get(health))
+        .route("/ws", get(ws_handler))
+        .with_state(state)
+        .fallback_service(ServeDir::new(static_dir()));
+    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .unwrap_or_else(|e| panic!("could not bind port {port}: {e}"));
+    println!("Dar Rami online server on http://127.0.0.1:{port} (WebSocket: /ws)");
+    println!("Serving files from {}", static_dir().display());
+    axum::serve(listener, app).await.unwrap();
+}

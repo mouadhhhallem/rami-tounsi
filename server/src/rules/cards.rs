@@ -1,0 +1,459 @@
+// Pure card, meld and solver rules ported from engine/rami-engine.js.
+// Card shape matches the browser engine: { s, r, id } or { j, d, id }.
+
+use rand::Rng;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+pub const SEATS: usize = 4;
+pub const HAND_SIZE_OTHER: usize = 14;
+pub const HAND_SIZE_DEALER: usize = 15;
+pub const TARGETS: [u32; 4] = [601, 1001, 1201, 1501];
+pub const INITIAL_MAN3A: i32 = 71;
+pub const JOKER_KAF_POINTS: i32 = 20;
+pub const UNOPENED_PENALTY: i32 = 100;
+pub const JOKER_GIFT_BONUS: i32 = 100;
+pub const JOKER_CENTRE_BONUS: i32 = 50;
+pub const MIN_MELD: usize = 3;
+pub const MAX_SET: usize = 4;
+pub const MAX_RUN: usize = 13;
+pub const NEG: i32 = -1_000_000_000;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Card {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub s: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub r: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub j: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub d: Option<u8>,
+    pub id: u32,
+}
+
+impl Card {
+    pub fn normal(s: u8, r: u8, id: u32) -> Self {
+        Card { s: Some(s), r: Some(r), j: None, d: None, id }
+    }
+    pub fn joker(d: u8, id: u32) -> Self {
+        Card { s: None, r: None, j: Some(1), d: Some(d), id }
+    }
+    pub fn is_joker(&self) -> bool {
+        self.j.is_some()
+    }
+    pub fn suit(&self) -> u8 {
+        self.s.unwrap_or(0)
+    }
+    pub fn rank(&self) -> u8 {
+        self.r.unwrap_or(0)
+    }
+}
+
+pub fn card_points(rank: u8) -> i32 {
+    if rank == 1 || rank >= 10 { 10 } else { rank as i32 }
+}
+
+pub fn run_points(rank: u8) -> i32 {
+    if rank == 1 { 1 } else { card_points(rank) }
+}
+
+pub fn kaf_points(hand: &[Card]) -> i32 {
+    hand.iter()
+        .map(|c| if c.is_joker() { JOKER_KAF_POINTS } else { card_points(c.rank()) })
+        .sum()
+}
+
+pub fn build_deck() -> Vec<Card> {
+    let mut deck = Vec::with_capacity(108);
+    let mut id = 0u32;
+    for _copy in 0..2 {
+        for s in 0..4u8 {
+            for r in 1..=13u8 {
+                deck.push(Card::normal(s, r, id));
+                id += 1;
+            }
+        }
+        for d in 0..2u8 {
+            deck.push(Card::joker(d, id));
+            id += 1;
+        }
+    }
+    deck
+}
+
+pub fn shuffle(mut deck: Vec<Card>, rng: &mut impl Rng) -> Vec<Card> {
+    for i in (1..deck.len()).rev() {
+        let j = rng.gen_range(0..=i);
+        deck.swap(i, j);
+    }
+    deck
+}
+
+// Deal for El Jarey: dealer takes 3 first, then 2-card batches around the table.
+pub fn deal(deck: Vec<Card>, dealer: usize) -> ([Vec<Card>; 4], Vec<Card>) {
+    let mut stock = deck;
+    let mut hands: [Vec<Card>; 4] = Default::default();
+    let cap = |i: usize| if i == dealer { HAND_SIZE_DEALER } else { HAND_SIZE_OTHER };
+    let take = |stock: &mut Vec<Card>, hands: &mut [Vec<Card>; 4], i: usize, n: usize| {
+        for _ in 0..n {
+            if let Some(card) = stock.first().cloned() {
+                stock.remove(0);
+                hands[i].push(card);
+            }
+        }
+    };
+    take(&mut stock, &mut hands, dealer, 3);
+    let mut p = 1usize;
+    while hands.iter().enumerate().any(|(i, h)| h.len() < cap(i)) {
+        let i = (dealer + p) % 4;
+        if hands[i].len() < cap(i) {
+            take(&mut stock, &mut hands, i, 2);
+        }
+        p += 1;
+    }
+    (hands, stock)
+}
+
+fn set_value(naturals: &[&Card], l: usize) -> i32 {
+    if l > MAX_SET || naturals.is_empty() {
+        return 0;
+    }
+    let r = naturals[0].rank();
+    if !naturals.iter().all(|c| c.rank() == r) {
+        return 0;
+    }
+    let suits: HashSet<u8> = naturals.iter().map(|c| c.suit()).collect();
+    if suits.len() != naturals.len() {
+        return 0;
+    }
+    l as i32 * card_points(r)
+}
+
+fn run_value(naturals: &[&Card], jokers: usize) -> i32 {
+    if naturals.is_empty() {
+        return 0;
+    }
+    let suits: HashSet<u8> = naturals.iter().map(|c| c.suit()).collect();
+    if suits.len() != 1 {
+        return 0;
+    }
+    if naturals.iter().filter(|c| c.rank() == 1).count() > 1 {
+        return 0;
+    }
+    let l = naturals.len() + jokers;
+    if l > MAX_RUN {
+        return 0;
+    }
+    let mut best = 0;
+    for ace_high in [false, true] {
+        let v: Vec<i32> = naturals
+            .iter()
+            .map(|c| if ace_high && c.rank() == 1 { 14 } else { c.rank() as i32 })
+            .collect();
+        let uniq: HashSet<i32> = v.iter().copied().collect();
+        if uniq.len() != v.len() {
+            continue;
+        }
+        let lo = *v.iter().min().unwrap();
+        let top = *v.iter().max().unwrap();
+        let max_rank = if ace_high { 14 } else { 13 };
+        let min_start = if ace_high { 2 } else { 1 };
+        let s_min = std::cmp::max(min_start, top - l as i32 + 1);
+        let s_max = std::cmp::min(lo, max_rank - l as i32 + 1);
+        for start in s_min..=s_max {
+            let mut missing = 0usize;
+            let mut previous_missing = false;
+            let mut adjacent_jokers = false;
+            let mut total = 0i32;
+            for p in start..start + l as i32 {
+                let is_missing = !v.contains(&p);
+                if is_missing {
+                    missing += 1;
+                    if previous_missing {
+                        adjacent_jokers = true;
+                    }
+                }
+                previous_missing = is_missing;
+                total += run_points(p as u8);
+            }
+            if missing == jokers && !adjacent_jokers {
+                best = std::cmp::max(best, total);
+            }
+        }
+    }
+    best
+}
+
+// Validate a meld and return its value, or 0 when invalid.
+pub fn score_meld(cards: &[Card]) -> i32 {
+    let l = cards.len();
+    if l < MIN_MELD {
+        return 0;
+    }
+    let naturals: Vec<&Card> = cards.iter().filter(|c| !c.is_joker()).collect();
+    let jokers = l - naturals.len();
+    if naturals.is_empty() {
+        return 0;
+    }
+    std::cmp::max(set_value(&naturals, l), run_value(&naturals, jokers))
+}
+
+pub fn is_pure_trise(cards: &[Card]) -> bool {
+    if cards.len() < MIN_MELD || cards.iter().any(|c| c.is_joker()) {
+        return false;
+    }
+    let suits: HashSet<u8> = cards.iter().map(|c| c.suit()).collect();
+    if suits.len() != 1 {
+        return false;
+    }
+    let ranks: HashSet<u8> = cards.iter().map(|c| c.rank()).collect();
+    if ranks.len() != cards.len() {
+        return false;
+    }
+    score_meld(cards) > 0
+}
+
+pub fn has_pure_trise(groups: &[Vec<Card>]) -> bool {
+    groups.iter().any(|g| is_pure_trise(g))
+}
+
+#[derive(Clone, Debug)]
+struct MeldMask {
+    mask: u32,
+    value: i32,
+    pure: bool,
+}
+
+fn meld_list(hand: &[Card]) -> Vec<MeldMask> {
+    let n = hand.len();
+    let mut list = Vec::new();
+    let total = 1u32 << n;
+    for mask in 0..total {
+        if mask.count_ones() < MIN_MELD as u32 {
+            continue;
+        }
+        let mut cards = Vec::new();
+        for i in 0..n {
+            if mask & (1 << i) != 0 {
+                cards.push(hand[i].clone());
+            }
+        }
+        let value = score_meld(&cards);
+        if value > 0 {
+            let pure = is_pure_trise(&cards);
+            list.push(MeldMask { mask, value, pure });
+        }
+    }
+    list
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SplitOpts {
+    pub exact: bool,
+    pub require_pure_trise: bool,
+    pub must_keep: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Split {
+    pub value: i32,
+    pub groups: Vec<Vec<Card>>,
+}
+
+fn solve_split(hand: &[Card], opts: SplitOpts) -> Split {
+    let n = hand.len();
+    if n > 16 {
+        return Split { value: NEG, groups: vec![] };
+    }
+    let list = meld_list(hand);
+    let mut memo: HashMap<(u32, bool, bool), (i32, Vec<u32>)> = HashMap::new();
+
+    fn best(
+        mask: u32,
+        need_pure: bool,
+        kept: bool,
+        opts: SplitOpts,
+        list: &[MeldMask],
+        memo: &mut HashMap<(u32, bool, bool), (i32, Vec<u32>)>,
+    ) -> (i32, Vec<u32>) {
+        if mask == 0 {
+            if need_pure || (opts.must_keep && !kept) {
+                return (NEG, vec![]);
+            }
+            return (0, vec![]);
+        }
+        let key = (mask, need_pure, kept);
+        if let Some(hit) = memo.get(&key) {
+            return hit.clone();
+        }
+        let low = mask & mask.wrapping_neg();
+        let mut result = (NEG, vec![]);
+        if !opts.exact {
+            let skipped = best(mask ^ low, need_pure, true, opts, list, memo);
+            if skipped.0 > NEG {
+                result = skipped;
+            }
+        }
+        for meld in list {
+            if meld.mask & low == 0 || meld.mask & mask != meld.mask {
+                continue;
+            }
+            let rest = best(mask ^ meld.mask, need_pure && !meld.pure, kept, opts, list, memo);
+            if rest.0 > NEG && rest.0 + meld.value > result.0 {
+                let mut masks = Vec::with_capacity(rest.1.len() + 1);
+                masks.push(meld.mask);
+                masks.extend(rest.1);
+                result = (rest.0 + meld.value, masks);
+            }
+        }
+        memo.insert(key, result.clone());
+        result
+    }
+
+    let (value, masks) = best((1 << n) - 1, opts.require_pure_trise, false, opts, &list, &mut memo);
+    let groups = masks
+        .iter()
+        .map(|m| {
+            hand.iter()
+                .enumerate()
+                .filter(|(i, _)| (m >> i) & 1 == 1)
+                .map(|(_, c)| c.clone())
+                .collect::<Vec<Card>>()
+        })
+        .collect();
+    Split { value, groups }
+}
+
+pub fn find_best_meld_split(hand: &[Card], opts: SplitOpts) -> Split {
+    solve_split(hand, opts)
+}
+
+pub fn find_best_opening(hand: &[Card], need: i32) -> Option<Split> {
+    let r = solve_split(
+        hand,
+        SplitOpts { exact: false, require_pure_trise: true, must_keep: true },
+    );
+    if r.value >= need { Some(r) } else { None }
+}
+
+pub fn next_man3a(laid_value: i32) -> i32 {
+    laid_value + 1
+}
+
+#[derive(Clone, Debug)]
+pub struct Farcha {
+    pub value: i32,
+    pub groups: Vec<Vec<Card>>,
+    pub closing_card: Card,
+    pub leftover_jokers: Vec<Card>,
+}
+
+// Farcha from a 14-card hand, or 15 after taking the latest thrown card.
+pub fn find_farcha(hand: &[Card], allow_extra: bool) -> Option<Farcha> {
+    let n = hand.len();
+    if n != HAND_SIZE_OTHER && !(allow_extra && n == HAND_SIZE_OTHER + 1) {
+        return None;
+    }
+    let mut best: Option<Farcha> = None;
+    for close_idx in 0..n {
+        if hand[close_idx].is_joker() {
+            continue;
+        }
+        let rest: Vec<usize> = (0..n).filter(|i| *i != close_idx).collect();
+        let rest_jokers: Vec<usize> = rest.iter().copied().filter(|i| hand[*i].is_joker()).collect();
+        let k = rest_jokers.len();
+        for sub in 0..(1u32 << k) {
+            let leftover_idx: Vec<usize> = rest_jokers
+                .iter()
+                .enumerate()
+                .filter(|(b, _)| (sub >> b) & 1 == 1)
+                .map(|(_, i)| *i)
+                .collect();
+            let leftover: HashSet<usize> = leftover_idx.iter().copied().collect();
+            let meld_cards: Vec<Card> = rest
+                .iter()
+                .filter(|i| !leftover.contains(i))
+                .map(|i| hand[*i].clone())
+                .collect();
+            let r = solve_split(
+                &meld_cards,
+                SplitOpts { exact: true, require_pure_trise: true, must_keep: false },
+            );
+            if r.value <= NEG {
+                continue;
+            }
+            if best.as_ref().map(|b| r.value > b.value).unwrap_or(true) {
+                best = Some(Farcha {
+                    value: r.value,
+                    groups: r.groups,
+                    closing_card: hand[close_idx].clone(),
+                    leftover_jokers: leftover_idx.iter().map(|i| hand[*i].clone()).collect(),
+                });
+            }
+        }
+    }
+    best
+}
+
+pub fn resolve_frich(votes: &[bool; 4]) -> bool {
+    votes.iter().all(|v| *v)
+}
+
+pub fn joker_gifts_valid(leftover_jokers: usize, gifts: &BTreeMap<String, u32>, winner: usize) -> bool {
+    let mut total = 0u32;
+    for (key, count) in gifts {
+        if key != "centre" {
+            let ok = matches!(key.as_str(), "0" | "1" | "2" | "3") && key != &winner.to_string();
+            if !ok {
+                return false;
+            }
+        }
+        total += *count;
+    }
+    total as usize <= leftover_jokers
+}
+
+pub fn settlement(
+    hands: &[Vec<Card>; 4],
+    opened: &[bool; 4],
+    winner: usize,
+    joker_gifts: &BTreeMap<String, u32>,
+) -> [i32; 4] {
+    let mut out = [0i32; 4];
+    let centre = *joker_gifts.get("centre").unwrap_or(&0);
+    for i in 0..4 {
+        if i == winner {
+            out[i] = 0;
+            continue;
+        }
+        let base = if opened[i] { kaf_points(&hands[i]) } else { UNOPENED_PENALTY };
+        let gift = *joker_gifts.get(&i.to_string()).unwrap_or(&0);
+        out[i] = base + JOKER_GIFT_BONUS * gift as i32 + JOKER_CENTRE_BONUS * centre as i32;
+    }
+    out
+}
+
+pub fn is_match_over(scores: &[i32; 4], goal: u32) -> bool {
+    scores.iter().any(|s| *s >= goal as i32)
+}
+
+pub fn match_champion(scores: &[i32; 4]) -> i32 {
+    let mut best = 0usize;
+    for i in 1..4 {
+        if scores[i] < scores[best] {
+            best = i;
+        }
+    }
+    best as i32
+}
+
+// Parse "1".."13" rank/card helpers for tests.
+pub fn card_label(c: &Card) -> String {
+    if c.is_joker() {
+        return "Joker".to_string();
+    }
+    let ranks = ["", "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+    let suits = ["\u{2665}", "\u{2666}", "\u{2663}", "\u{2660}"];
+    format!("{}{}", ranks[c.rank() as usize], suits[c.suit() as usize])
+}

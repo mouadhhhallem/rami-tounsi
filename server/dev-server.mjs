@@ -22,11 +22,7 @@ const types = {
 http
   .createServer((req, res) => {
     let p = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
-    if (p === '/') {
-      res.writeHead(302, { Location: '/app/' });
-      res.end();
-      return;
-    }
+    if (p === '/') p = '/index.html';
     if (p.endsWith('/')) p += 'index.html';
     const file = path.join(root, p.replace(/^\/+/, ''));
     if (!file.startsWith(root)) {
@@ -44,4 +40,4 @@ http
       res.end(data);
     });
   })
-  .listen(port, '127.0.0.1', () => console.log(`Tunisian Rami: http://127.0.0.1:${port}/app/`));
+  .listen(port, '127.0.0.1', () => console.log(`Dar Rami: http://127.0.0.1:${port}/  (game: /app/)`));
