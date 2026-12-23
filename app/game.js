@@ -780,7 +780,7 @@ function react(who, idx) {
 // Red +50 that floats off the seat when a placement is attempted in the centre.
 function penaltyBubble(who, amount = 50) {
   if (!fxLayer) return;
-  const p = seatPos(who);
+  const p = who === 0 ? { x: FW / 2, y: FH / 2 - 130 } : seatPos(who);
   const el = document.createElement('div');
   el.className = 'penalty-pop';
   el.textContent = `+${amount}`;
@@ -1627,9 +1627,8 @@ window.addEventListener('pointerup', (e) => {
   if (d.kind === 'hand' && humanTurnReady()) {
     const multi = d.cards.length > 1;
     const centerDrop =
-      zname !== 'stage' && zname !== 'meld' && zname !== 'hand' && zname !== 'pile' && inCenterArea(f);
-    const pileMulti = zname === 'pile' && multi;
-    if ((centerDrop || pileMulti) && centerPlacementAttempt(d.cards)) {
+      zname !== 'stage' && zname !== 'meld' && zname !== 'hand' && inCenterArea(f);
+    if (centerDrop && centerPlacementAttempt(d.cards)) {
       selected.clear();
       centerPenaltyAction();
       return;
@@ -1638,7 +1637,7 @@ window.addEventListener('pointerup', (e) => {
       humanThrow(d.card, false, d.src, power);
       return;
     }
-    if (centerDrop || pileMulti) {
+    if (centerDrop || (zname === 'pile' && multi)) {
       selected.clear();
       render();
       return;
