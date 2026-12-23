@@ -30,6 +30,7 @@ import {
   dealSequence,
   orderMeldCards,
   layOffCards,
+  canExtendMeld,
   CENTER_PLACEMENT_PENALTY,
 } from './rami-engine.js';
 import {
@@ -54,6 +55,11 @@ import {
   botLay,
   botDiscard,
   autoPlay,
+  ser9aStealDeck,
+  ser9aStealPile,
+  ser9aStealNeighbor,
+  ser9aGiveCard,
+  ser9aThrow,
 } from './rami-table.js';
 
 const c = (s, r) => ({ s, r, id: `${s}-${r}-${Math.random()}` });
@@ -125,7 +131,8 @@ test('melds: sets of 3 and 4 natural cards, Jokers allowed, max 4 cards', () => 
   assert.equal(scoreMeld([c(0, 7), c(1, 7), c(2, 7), c(3, 7), c(0, 7)]), 0, '5-card set refused');
   assert.equal(scoreMeld([c(0, 7), c(1, 7), joker()]), 21, '2 natural + Joker as 3-card set');
   assert.equal(scoreMeld([c(0, 7), c(1, 7), c(2, 7), joker()]), 28, '3 natural + Joker as 4-card set');
-  assert.equal(scoreMeld([c(0, 7), c(1, 7), joker(), joker()]), 28, '2 natural + 2 Jokers as 4-card set');
+  assert.equal(scoreMeld([c(0, 7), c(1, 7), joker(), joker()]), 0, 'two Jokers never share a meld');
+  assert.equal(scoreMeld([c(0, 5), joker(), joker()]), 0, 'one Joker per meld in a run too');
   assert.equal(scoreMeld([joker(), joker(), joker()]), 0, 'a meld needs at least one normal card');
 });
 
@@ -148,13 +155,45 @@ test('melds: invalid runs', () => {
   assert.equal(scoreMeld([c(0, 13), c(0, 1), c(0, 2)]), 0, 'K-A-2 is not a run');
 });
 
-test('melds: several Jokers in a run, never two next to each other', () => {
+test('melds: one Joker per run, two Jokers refused', () => {
   assert.equal(scoreMeld([c(0, 5), c(0, 6), c(0, 8), joker()]), 26, '5-6-J-8: Joker counts 7');
   assert.equal(scoreMeld([c(0, 10), c(0, 11), c(0, 12), c(0, 13), joker()]), 50, 'Joker at the end counts the Ace high = 10');
-  assert.equal(scoreMeld([c(0, 1), c(0, 2), joker(), c(0, 4), joker(), c(0, 6)]), 21, 'two separated Jokers: 1+2+3+4+5+6');
+  assert.equal(scoreMeld([c(0, 1), c(0, 2), joker(), c(0, 4), joker(), c(0, 6)]), 0, 'two Jokers in one run refused');
   assert.equal(scoreMeld([c(0, 1), c(0, 2), joker(), joker(), c(0, 5), c(0, 6)]), 0, '1-2-J-J-5-6 refused');
   assert.equal(scoreMeld([c(0, 5), joker(), joker(), c(0, 8)]), 0, 'two Jokers next to each other refused');
   assert.equal(scoreMeld([joker(), c(0, 2), c(0, 3)]), 9, 'Joker at the end counts 4: 2+3+4');
+});
+
+test('meld extension: one reading per run (Joker seat + ends), Ace only at its natural end', () => {
+  const h = (r) => c(0, r);
+  const meld56J = [h(5), h(6), joker()];
+  assert.equal(canExtendMeld(meld56J, h(4)), true, '4 before the 5');
+  assert.equal(canExtendMeld(meld56J, h(7)), true, '7 in the Joker seat');
+  assert.equal(canExtendMeld(meld56J, h(8)), true, '8 after the Joker');
+  assert.equal(canExtendMeld(meld56J, h(3)), false);
+  assert.equal(canExtendMeld(meld56J, h(9)), false);
+  assert.equal(canExtendMeld(meld56J, h(5)), false, 'duplicate rank');
+  assert.equal(canExtendMeld(meld56J, joker()), false, 'no second Joker');
+  // 6-7-J reads as 6-7-8: 5, 8 (Joker seat) and 9 fit; 4 does not.
+  const meld67J = [h(6), h(7), joker()];
+  assert.equal(canExtendMeld(meld67J, h(5)), true);
+  assert.equal(canExtendMeld(meld67J, h(8)), true);
+  assert.equal(canExtendMeld(meld67J, h(9)), true);
+  assert.equal(canExtendMeld(meld67J, h(4)), false);
+  // Q-K-A: only the J before the Q; nothing after the Ace and no Joker after it.
+  const qka = [h(12), h(13), h(1)];
+  assert.equal(canExtendMeld(qka, h(11)), true);
+  assert.equal(canExtendMeld(qka, h(10)), false);
+  assert.equal(canExtendMeld(qka, joker()), true, 'a Joker fills the J seat before Q, never after A');
+  assert.ok(orderMeldCards([...qka, joker()])[0].j, 'the Joker is shown before the Q, not after the Ace');
+  assert.equal(canExtendMeld([h(10), h(11), h(12), h(13)], h(1)), true, '10-J-Q-K + A');
+  assert.equal(canExtendMeld([h(11), h(12), h(13)], h(10)), true);
+  assert.equal(canExtendMeld([h(1), h(2), h(3)], h(4)), true);
+  assert.equal(canExtendMeld([h(1), h(2), h(3)], h(13)), false, 'K-A-2 is refused');
+  // sets
+  assert.equal(canExtendMeld([c(0, 7), c(1, 7), c(2, 7)], c(3, 7)), true);
+  assert.equal(canExtendMeld([c(0, 7), c(1, 7), c(2, 7), c(3, 7)], c(0, 7)), false);
+  assert.equal(canExtendMeld([c(0, 7), c(1, 7), c(2, 7)], c(0, 8)), false);
 });
 
 test('pure tierce: a run without any Joker', () => {
@@ -627,21 +666,28 @@ const farchaJokerHand = () => [
   tjoker('j0'),
 ];
 
-test('adapter: Farcha from 14 cards lays melds, then the last normal card closes the round', () => {
+test('adapter: nothing is laid before drawing; Farcha is offered on the 15-card hand and closes on the last card', () => {
   const s0 = fakeState([farchaHand(), [], [], [tcard(2, 2), tcard(2, 4)]], {
     turn: 3,
     drawn: true,
-    stock: [tcard(3, 13)],
+    stock: [tcard(1, 5)],
   });
   const pass = throwCard(s0, 3, 't-2-2');
   assert.equal(pass.ok, true);
   assert.equal(pass.state.turn, 0);
   const s1 = pass.state;
-  assert.ok(s1.farchaOption, 'Farcha is detected at the start of the turn');
-  assert.equal(s1.farchaOption.seat, 0);
-  assert.equal(s1.farchaOption.closingCard.id, 't-1-13');
-  assert.equal(s1.farchaOption.leftoverJokers.length, 0);
-  const lay = stageMeld(s1, 0, ['t-0-4']);
+  assert.equal(s1.farchaOption, null, 'a 14-card hand cannot lay anything before drawing');
+  assert.equal(throwCard(s1, 0, 't-1-13').error.code, 'must_draw');
+  assert.equal(stageMeld(s1, 0, ['t-0-4']).error.code, 'must_draw');
+  const d = draw(s1, 0);
+  assert.equal(d.ok, true);
+  const s15 = d.state;
+  assert.equal(s15.hands[0].length, 15);
+  assert.ok(s15.farchaOption, 'Farcha is detected on the 15-card hand after drawing');
+  assert.equal(s15.farchaOption.seat, 0);
+  assert.equal(s15.farchaOption.closingCard.id, 't-1-13');
+  assert.equal(s15.farchaOption.leftoverJokers.length, 0);
+  const lay = stageMeld(s15, 0, ['t-0-4']);
   assert.equal(lay.ok, true);
   assert.equal(lay.action, 'farcha');
   assert.equal(lay.state.opened[0], true);
@@ -665,20 +711,22 @@ test('adapter: Farcha from 14 cards lays melds, then the last normal card closes
   assert.equal(s1.hands[0].length, 14, 'input state unchanged');
 });
 
-test('adapter: Farcha with a leftover Joker -> gift screen (one seat +100, centre +50 each)', () => {
-  const hand = farchaJokerHand();
-  const s0 = fakeState([hand, [], [], [tcard(2, 2), tcard(2, 4)]], { turn: 3, drawn: true });
-  const s1 = throwCard(s0, 3, 't-2-2').state;
-  assert.equal(s1.turn, 0);
-  assert.ok(s1.farchaOption);
-  assert.equal(s1.farchaOption.leftoverJokers.length, 1);
-  assert.equal(s1.farchaOption.closingCard.id, 't-3-1');
-  const lay = stageMeld(s1, 0, ['t-0-2']);
-  assert.equal(lay.action, 'farcha');
-  assert.equal(lay.state.melds.length, 3);
+test('adapter: closing with a leftover Joker -> gift screen (one seat +100, centre +50 each)', () => {
+  // 15-card hand: 13 meld cards + K♦ closing card + 1 Joker left in the Kaf.
+  const hand = [...farchaMeld13(), tcard(1, 13), tjoker('j0')];
+  const s0 = fakeState([hand, [], [], [tcard(2, 2), tcard(2, 4)]], {
+    turn: 0,
+    drawn: true,
+    opened: [true, false, false, false],
+  });
+  const meldIds = farchaMeld13().map((x) => x.id);
+  const lay = stageMeld(s0, 0, meldIds);
+  assert.equal(lay.ok, true);
+  assert.equal(lay.action, 'melds');
+  assert.equal(lay.state.melds.length, 4);
   assert.equal(lay.state.hands[0].length, 2, 'closing card + 1 Joker');
   assert.equal(throwCard(lay.state, 0, 'j0').error.code, 'joker_cannot_throw');
-  const close = throwCard(lay.state, 0, 't-3-1');
+  const close = throwCard(lay.state, 0, 't-1-13');
   assert.equal(close.closed, true);
   assert.equal(close.state.winner, 0);
   assert.deepEqual(close.state.jokerPlan, { remaining: 1, gifts: {} });
@@ -701,26 +749,22 @@ test('adapter: Farcha with a leftover Joker -> gift screen (one seat +100, centr
   assert.deepEqual(seat.state.scores, [0, 100, 200, 100]);
 });
 
-test('adapter: botFarcha with a leftover Joker gifts it to the lowest-score opponent, even seat 0', () => {
-  const hand = farchaJokerHand();
-  const s0 = fakeState([[tcard(1, 9), tcard(1, 11)], hand, [], []], { turn: 0, drawn: true });
-  const s1 = throwCard(s0, 0, 't-1-9').state;
-  assert.equal(s1.turn, 1);
-  assert.equal(s1.farchaOption.seat, 1);
-  assert.equal(s1.farchaOption.closingCard.id, 't-3-1');
-  const res = botFarcha(s1, 1);
-  assert.equal(res.ok, true);
-  assert.equal(res.action, 'farcha');
-  assert.equal(res.state.winner, 1);
-  assert.equal(res.state.phase, 'roundOver');
-  assert.equal(res.state.opened[1], true);
-  assert.equal(res.state.pile.at(-1).id, 't-3-1');
-  assert.deepEqual(res.state.jokerPlan, { remaining: 1, gifts: {} });
-  const a1 = autoGiftJoker(res.state);
+test('adapter: autoGiftJoker hands a bot winner’s leftover Joker to the lowest-score opponent, even seat 0', () => {
+  const base = fakeState([[], [], [], []], {});
+  const st = {
+    ...base,
+    phase: 'roundOver',
+    over: true,
+    winner: 1,
+    hands: [[tcard(1, 9), tcard(1, 11)], [tjoker('j0')], [], []],
+    jokerPlan: { remaining: 1, gifts: {} },
+  };
+  const a1 = autoGiftJoker(st);
   assert.equal(a1.ok, true);
   assert.equal(a1.kind, '0', 'seat 0 is the lowest-score opponent');
   assert.equal(a1.done, true);
   assert.equal(a1.state.jokerPlan, null);
+  assert.equal(a1.state.winner, 1);
   assert.deepEqual(a1.state.add, [200, 0, 100, 100]);
   assert.equal(autoGiftJoker(a1.state).error.code, 'no_joker_plan');
   assert.equal(jokerGiftsValid(2, { 0: 1 }, 1), true, 'seat 0 can receive when a bot wins');
@@ -1102,17 +1146,22 @@ test('adapter: Farcha can lay melds partially, keeps the closing card and needs 
   const s0 = fakeState([farchaHand(), [], [], [tcard(2, 2), tcard(2, 4)]], {
     turn: 3,
     drawn: true,
-    stock: [tcard(3, 13)],
+    stock: [tcard(1, 5)],
   });
   const s1 = throwCard(s0, 3, 't-2-2').state;
+  assert.equal(s1.farchaOption, null);
   assert.equal(throwCard(s1, 0, 't-0-4').error.code, 'must_draw');
-  const first = stageMeld(s1, 0, ['t-2-5', 't-2-6', 't-2-7']);
+  const d = draw(s1, 0);
+  assert.equal(d.ok, true);
+  const s15 = d.state;
+  assert.ok(s15.farchaOption);
+  const first = stageMeld(s15, 0, ['t-2-5', 't-2-6', 't-2-7']);
   assert.equal(first.ok, true);
   assert.equal(first.action, 'farcha');
   assert.equal(first.complete, false);
   assert.equal(first.laidValue, 18);
   assert.equal(first.state.melds.length, 1);
-  assert.equal(first.state.hands[0].length, 11);
+  assert.equal(first.state.hands[0].length, 12);
   assert.equal(first.state.farchaOption.groups.length, 3);
   assert.equal(first.state.farchaLaid, true);
   assert.equal(first.state.opened[0], true);
@@ -1136,14 +1185,13 @@ test('adapter: Farcha can lay melds partially, keeps the closing card and needs 
   assert.equal(close.state.phase, 'roundOver');
   assert.deepEqual(close.state.add, [0, 100, 100, 100]);
   // The Farcha offer alone is not binding: a normal throw stays legal once drawn.
-  const ready = { ...s1, drawn: true, stock: [] };
-  const normal = throwCard(ready, 0, 't-0-4');
+  const normal = throwCard(s15, 0, 't-0-4');
   assert.equal(normal.ok, true);
   assert.equal(normal.closed, false);
   assert.equal(normal.state.farchaOption, null);
   assert.equal(normal.state.turn, 1);
-  // Selecting the closing card at the start does not trigger the Farcha intercept.
-  const closingOnly = stageMeld(s1, 0, ['t-1-13']);
+  // Selecting the closing card does not trigger the Farcha intercept.
+  const closingOnly = stageMeld(s15, 0, ['t-1-13']);
   assert.equal(closingOnly.ok, false);
 });
 
@@ -1180,4 +1228,78 @@ test('adapter: drawing into a 15-card hand offers Farcha, and laying a single ca
   assert.equal(close.ok, true);
   assert.equal(close.closed, true);
   assert.equal(close.state.winner, 0);
+});
+
+test('adapter: frich vote happens every round and the opening score setting is used', () => {
+  const match = createMatch({ myVote: 601, otherVotes: [], rng: () => 0, initialNeed: 91 });
+  const r1 = beginRound(match, { rng: () => 0.3 });
+  assert.equal(r1.state.need, 91, 'the Man3a opening score comes from the setting');
+  const f1 = finishDealing(r1.state);
+  assert.equal(f1.state.phase, 'frich');
+  const v1 = frichVote(f1.state, [false, false, false, false]);
+  assert.equal(v1.state.phase, 'play');
+  // Next round: the vote is offered again.
+  const r2 = beginRound({ ...v1.state, phase: 'roundOver', over: true }, { rng: () => 0.4 });
+  assert.equal(r2.state.round, 2);
+  assert.equal(r2.state.need, 91, 'the opening score stays for the whole match');
+  const f2 = finishDealing(r2.state);
+  assert.equal(f2.state.phase, 'frich');
+  assert.equal(f2.state.frich, true);
+  // A cancelled frich deals again without a second vote.
+  const v2 = frichVote(f2.state, [true, true, true, true], { rng: () => 0.5 });
+  assert.equal(v2.cancelled, true);
+  const f3 = finishDealing(v2.state);
+  assert.equal(f3.state.phase, 'play');
+  // The setting can turn the frich vote off.
+  const quiet = createMatch({ myVote: 601, otherVotes: [], rng: () => 0, frichEveryRound: false });
+  const q = beginRound(quiet, { rng: () => 0.3 });
+  assert.equal(finishDealing(q.state).state.phase, 'play');
+});
+
+test('adapter: Ser9a mode steals from el carta, the pile and a neighbour; only a deck thief throws out of turn', () => {
+  const hand = [tcard(0, 2), tcard(0, 3), tcard(0, 4)];
+  const s = fakeState([hand, [tcard(1, 9), tcard(1, 10)], [tcard(2, 11)], [tcard(3, 12)]], {
+    ser9a: true,
+    turn: 1,
+    drawn: false,
+    stock: [tcard(2, 5), tcard(2, 6)],
+    pile: [tcard(3, 7)],
+  });
+  // seat 0 steals from el carta out of turn: hand 3 -> 4, turn does not move.
+  const sd = ser9aStealDeck(s, 0);
+  assert.equal(sd.ok, true);
+  assert.equal(sd.card.id, 't-2-6');
+  assert.equal(sd.state.hands[0].length, 4);
+  assert.equal(sd.state.turn, 1);
+  assert.equal(sd.state.ser9aStole, 0);
+  const sd2 = ser9aStealDeck(sd.state, 0);
+  assert.equal(sd2.state.hands[0].length, 5, '15 becomes 16');
+  // latest thrown card can be taken any time, by any seat.
+  const sp = ser9aStealPile(sd2.state, 2);
+  assert.equal(sp.ok, true);
+  assert.equal(sp.card.id, 't-3-7');
+  assert.equal(sp.state.hands[2].length, 2);
+  // only a neighbour can be robbed (seats 1 and 3 for seat 0).
+  assert.equal(ser9aStealNeighbor(s, 0, 2).error.code, 'not_neighbor');
+  const sn = ser9aStealNeighbor(s, 0, 1, { rng: () => 0 });
+  assert.equal(sn.ok, true);
+  assert.equal(sn.state.hands[0].length, 4);
+  assert.equal(sn.state.hands[1].length, 1);
+  // throw out of turn: refused without a deck steal, allowed after one.
+  assert.equal(ser9aThrow(s, 0, 't-0-2').error.code, 'ser9a_throw');
+  const th = ser9aThrow(sd2.state, 0, 't-0-2');
+  assert.equal(th.ok, true);
+  assert.equal(th.state.turn, 1, 'out-of-turn throw keeps the turn');
+  assert.equal(th.state.pile.at(-1).id, 't-0-2');
+  assert.equal(th.state.ser9aStole, null);
+  // giving a card only to a neighbour.
+  assert.equal(ser9aGiveCard(s, 0, 2, 't-0-2').error.code, 'not_neighbor');
+  const gv = ser9aGiveCard(s, 0, 3, 't-0-2');
+  assert.equal(gv.ok, true);
+  assert.equal(gv.state.hands[0].length, 2);
+  assert.equal(gv.state.hands[3].length, 2);
+  // normal mode refuses every steal.
+  const plain = fakeState([hand], {});
+  assert.equal(ser9aStealDeck(plain, 0).error.code, 'not_ser9a');
+  assert.equal(ser9aStealPile(plain, 0).error.code, 'not_ser9a');
 });

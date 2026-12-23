@@ -197,7 +197,153 @@ pub fn score_meld(cards: &[Card]) -> i32 {
     if naturals.is_empty() {
         return 0;
     }
+    // One Joker per meld at most: two Jokers in one meld do not count.
+    if jokers > MAX_JOKERS_PER_MELD {
+        return 0;
+    }
     std::cmp::max(set_value(&naturals, l), run_value(&naturals, jokers))
+}
+
+/// One Joker per meld at most.
+pub const MAX_JOKERS_PER_MELD: usize = 1;
+
+/// Canonical reading of a run: one consecutive window (highest value, then
+/// lowest start), the same window `order_meld_cards` displays.
+struct RunWindow {
+    start: i32,
+    end: i32,
+    ace_high: bool,
+    joker_rank: Option<i32>,
+    min_start: i32,
+    max_rank: i32,
+}
+
+fn run_window(cards: &[Card]) -> Option<RunWindow> {
+    let naturals: Vec<&Card> = cards.iter().filter(|c| !c.is_joker()).collect();
+    let jokers = cards.len() - naturals.len();
+    let l = cards.len();
+    if naturals.is_empty() || l > MAX_RUN {
+        return None;
+    }
+    let suit0 = naturals[0].suit();
+    if !naturals.iter().all(|c| c.suit() == suit0) {
+        return None;
+    }
+    let mut ranks: Vec<u8> = naturals.iter().map(|c| c.rank()).collect();
+    ranks.sort_unstable();
+    ranks.dedup();
+    if ranks.len() != naturals.len() {
+        return None;
+    }
+    let mut best: Option<(i32, i32, RunWindow)> = None;
+    for ace_high in [false, true] {
+        if ace_high && !naturals.iter().any(|c| c.rank() == 1) {
+            continue;
+        }
+        let v: Vec<i32> = naturals
+            .iter()
+            .map(|c| if ace_high && c.rank() == 1 { 14 } else { c.rank() as i32 })
+            .collect();
+        let lo = *v.iter().min().unwrap();
+        let top = *v.iter().max().unwrap();
+        let max_rank = if ace_high { 14 } else { 13 };
+        let min_start = if ace_high { 2 } else { 1 };
+        let s_min = std::cmp::max(min_start, top - l as i32 + 1);
+        let s_max = std::cmp::min(lo, max_rank - l as i32 + 1);
+        for start in s_min..=s_max {
+            let mut missing = 0usize;
+            let mut previous_missing = false;
+            let mut adjacent = false;
+            let mut total = 0i32;
+            let mut joker_rank: Option<i32> = None;
+            for p in start..start + l as i32 {
+                let is_missing = !v.contains(&p);
+                if is_missing {
+                    missing += 1;
+                    joker_rank = Some(p);
+                    if previous_missing {
+                        adjacent = true;
+                    }
+                }
+                previous_missing = is_missing;
+                total += run_points(p as u8);
+            }
+            if missing != jokers || adjacent {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some((bt, bs, _)) => total > *bt || (total == *bt && start < *bs),
+            };
+            if better {
+                best = Some((
+                    total,
+                    start,
+                    RunWindow {
+                        start,
+                        end: start + l as i32 - 1,
+                        ace_high,
+                        joker_rank: if missing > 0 { joker_rank } else { None },
+                        min_start,
+                        max_rank,
+                    },
+                ));
+            }
+        }
+    }
+    best.map(|(_, _, w)| w)
+}
+
+/// May `card` be added to the table meld `meld_cards`? The meld has one reading
+/// (canonical window). A card fits only just before the first rank, just after
+/// the last rank, in the Joker's seat, or (sets) as a same-rank unused suit.
+/// A Joker never goes after a high Ace and never joins a meld that already has
+/// a Joker. Mirrors `canExtendMeld` in engine/rami-engine.js.
+pub fn can_extend_meld(meld_cards: &[Card], card: &Card) -> bool {
+    if meld_cards.len() < MIN_MELD {
+        return false;
+    }
+    let mut next: Vec<Card> = meld_cards.to_vec();
+    next.push(card.clone());
+    if score_meld(&next) <= 0 {
+        return false;
+    }
+    let naturals: Vec<&Card> = meld_cards.iter().filter(|c| !c.is_joker()).collect();
+    if naturals.is_empty() {
+        return false;
+    }
+    let r0 = naturals[0].rank();
+    if naturals.iter().all(|c| c.rank() == r0) {
+        return true;
+    }
+    let w = match run_window(meld_cards) {
+        Some(w) => w,
+        None => return false,
+    };
+    let can_shift =
+        w.start - 1 >= w.min_start || w.end + 1 <= w.max_rank || (!w.ace_high && w.end + 1 == 14);
+    if card.is_joker() {
+        if w.joker_rank.is_some() {
+            return false;
+        }
+        return can_shift;
+    }
+    let p = if w.ace_high && card.rank() == 1 { 14 } else { card.rank() as i32 };
+    if p == w.start - 1 && w.start - 1 >= w.min_start {
+        return true;
+    }
+    if p == w.end + 1 && w.end + 1 <= w.max_rank {
+        return true;
+    }
+    if !w.ace_high && card.rank() == 1 && w.end + 1 == 14 {
+        return true;
+    }
+    if let Some(jr) = w.joker_rank {
+        if p == jr {
+            return can_shift;
+        }
+    }
+    false
 }
 
 pub fn is_pure_trise(cards: &[Card]) -> bool {

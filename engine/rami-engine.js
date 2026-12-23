@@ -30,6 +30,8 @@ export const JOKER_CENTRE_BONUS = 50;
 export const MIN_MELD = 3;
 export const MAX_SET = 4; // 4 suits
 export const MAX_RUN = 13;
+// Owner rule (2026-12-23): two Jokers never share the same meld.
+export const MAX_JOKERS_PER_MELD = 1;
 export const CENTER_PLACEMENT_PENALTY = 50;
 const NEG = -1e9;
 
@@ -165,7 +167,88 @@ export function scoreMeld(cards) {
   const naturals = cards.filter((c) => !c.j);
   const jokers = L - naturals.length;
   if (L < MIN_MELD || naturals.length === 0) return 0;
+  if (jokers > MAX_JOKERS_PER_MELD) return 0;
   return Math.max(setValue(naturals, L), runValue(naturals, jokers));
+}
+
+// Canonical reading of a run: the one consecutive window the meld occupies.
+// It is the same window orderMeldCards() displays (highest value, then lowest
+// start), so a run on the table has exactly ONE reading. Returns null when the
+// cards are not a valid run.
+function runWindow(cards) {
+  const naturals = cards.filter((c) => !c.j);
+  const jokers = cards.length - naturals.length;
+  const L = cards.length;
+  if (!naturals.length) return null;
+  if (new Set(naturals.map((c) => c.s)).size !== 1) return null;
+  if (new Set(naturals.map((c) => c.r)).size !== naturals.length) return null;
+  let best = null;
+  for (const aceHigh of [false, true]) {
+    if (aceHigh && !naturals.some((c) => c.r === 1)) continue;
+    const v = naturals.map((c) => (aceHigh && c.r === 1 ? 14 : c.r));
+    const lo = Math.min(...v);
+    const top = Math.max(...v);
+    const maxRank = aceHigh ? 14 : 13;
+    const minStart = aceHigh ? 2 : 1;
+    const sMin = Math.max(minStart, top - L + 1);
+    const sMax = Math.min(lo, maxRank - L + 1);
+    for (let s = sMin; s <= sMax; s++) {
+      let missing = 0;
+      let previousMissing = false;
+      let adjacent = false;
+      let total = 0;
+      let jokerRank = null;
+      for (let p = s; p < s + L; p++) {
+        const isMissing = !v.includes(p);
+        if (isMissing) {
+          missing++;
+          jokerRank = p;
+          if (previousMissing) adjacent = true;
+        }
+        previousMissing = isMissing;
+        total += runPoints(p);
+      }
+      if (missing !== jokers || adjacent) continue;
+      if (!best || total > best.total || (total === best.total && s < best.start)) {
+        best = { start: s, end: s + L - 1, aceHigh, total, jokerRank: missing ? jokerRank : null, minStart, maxRank };
+      }
+    }
+  }
+  return best;
+}
+
+// May `card` be added to the table meld `meldCards`? The meld has ONE reading
+// (canonical window). A card fits only:
+//   - just before the first rank, just after the last rank, or
+//   - in the Joker's seat (the Joker then moves to a free end),
+//   - or, for a set: same rank, unused suit, at most 4 cards.
+// A Joker never goes after a high Ace and never joins a meld that already has
+// a Joker. Examples (hearts): 5-6-J fits 4, 7, 8 — not 3 or 9; Q-K-A fits J —
+// not the Ace again and nothing after the Ace.
+export function canExtendMeld(meldCards, card) {
+  if (!Array.isArray(meldCards) || !card || meldCards.length < MIN_MELD) return false;
+  const next = [...meldCards, card];
+  if (scoreMeld(next) <= 0) return false;
+  const naturals = meldCards.filter((c) => !c.j);
+  if (!naturals.length) return false;
+  const isSet = naturals.every((c) => c.r === naturals[0].r);
+  if (isSet) return true;
+  const w = runWindow(meldCards);
+  if (!w) return false;
+  const { start, end, aceHigh, jokerRank, minStart, maxRank } = w;
+  if (card.j) {
+    if (jokerRank != null) return false;
+    return start - 1 >= minStart || end + 1 <= maxRank || (!aceHigh && end + 1 === 14);
+  }
+  const p = aceHigh && card.r === 1 ? 14 : card.r;
+  if (p === start - 1 && start - 1 >= minStart) return true;
+  if (p === end + 1 && end + 1 <= maxRank) return true;
+  // A high Ace may close a run that ends on a King (10-J-Q-K + A).
+  if (!aceHigh && card.r === 1 && end + 1 === 14) return true;
+  if (jokerRank != null && p === jokerRank) {
+    return start - 1 >= minStart || end + 1 <= maxRank || (!aceHigh && end + 1 === 14);
+  }
+  return false;
 }
 
 // A pure tierce: a run of 3 or more cards with no Joker.

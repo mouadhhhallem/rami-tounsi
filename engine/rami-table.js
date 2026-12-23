@@ -34,6 +34,7 @@ import {
   isMatchOver,
   matchChampion,
   orderMeldCards,
+  canExtendMeld,
   CENTER_PLACEMENT_PENALTY,
 } from './rami-engine.js';
 
@@ -64,10 +65,16 @@ function pickDrawCard(s) {
   return null;
 }
 
+// Ser9a stealing mode lets hands grow to 16 cards. The solver never works on
+// more than 16 cards, so every take is refused at 16.
+const SER9A_HAND_MAX = 16;
+
 // A normal turn must draw before throwing / laying melds. El Jarey throws first
 // without drawing, and a laid Farcha is closed by throwing the last card.
-// When el carta and the pile are both empty there is nothing to draw.
+// When el carta and the pile are both empty there is nothing to draw. In Ser9a
+// a 16-card hand cannot draw, so it may play without the draw.
 function mustDraw(s) {
+  if (s.ser9a && s.hands[s.turn] && s.hands[s.turn].length >= SER9A_HAND_MAX) return false;
   return !s.jareyFirst && !s.drawn && !s.farchaLaid && (s.stock.length > 0 || s.pile.length > 0);
 }
 
@@ -109,7 +116,7 @@ function botAddCards(s, seat) {
       const leftNormals = hand.filter((x) => x.id !== c.id && !x.j).length;
       if (leftNormals === 0) continue;
       for (const m of s.melds) {
-        if (scoreMeld([...m.cards, c]) > 0) {
+        if (canExtendMeld(m.cards, c)) {
           m.cards = orderMeldCards([...m.cards, c]);
           s.hands[seat] = hand.filter((x) => x.id !== c.id);
           added++;
@@ -122,20 +129,13 @@ function botAddCards(s, seat) {
   return added;
 }
 
-// Start-of-turn rule data: a 14-card hand at the start of a turn can Farcha
-// ([Q-2a] El Jarey with 15 cards cannot; findFarcha refuses any other size).
+// Start of turn: a player must first take a card from el carta (hand becomes
+// 15) before he may lay anything or throw. Nothing is offered from a 14-card
+// hand: Farcha, Man3a and melds all happen on the 15-card hand.
 function beginTurn(s) {
   s.drawn = false;
   s.farchaLaid = false;
   s.farchaOption = null;
-  if (s.phase !== 'play' || s.over) return s;
-  if (!s.jareyFirst) {
-    const p = s.turn;
-    if (s.hands[p].length === HAND_SIZE.other) {
-      const f = findFarcha(s.hands[p]);
-      if (f) s.farchaOption = { seat: p, ...f };
-    }
-  }
   return s;
 }
 
@@ -174,9 +174,17 @@ function closeRound(s, winner) {
 
 // ---------- Match and deal ----------
 
-export function createMatch({ myVote, otherVotes = [], rng = Math.random } = {}) {
+export function createMatch({
+  myVote,
+  otherVotes = [],
+  rng = Math.random,
+  initialNeed = INITIAL_MAN3A,
+  frichEveryRound = true,
+  ser9a = false,
+} = {}) {
   const goal = resolveTarget(myVote, otherVotes, TARGETS);
   const dealer = Math.min(SEATS - 1, Math.floor(rng() * SEATS));
+  const need = Number.isFinite(Number(initialNeed)) ? Math.max(1, Math.round(Number(initialNeed))) : INITIAL_MAN3A;
   return {
     goal,
     scores: [0, 0, 0, 0],
@@ -188,7 +196,14 @@ export function createMatch({ myVote, otherVotes = [], rng = Math.random } = {})
     pile: [],
     melds: [],
     opened: [false, false, false, false],
-    need: INITIAL_MAN3A,
+    // Settings chosen before the match (local play). `initialNeed` is the
+    // opening Man3a score; `frichEveryRound` asks for the vote every round;
+    // `ser9a` turns on the stealing mode.
+    initialNeed: need,
+    frichEveryRound: frichEveryRound !== false,
+    ser9a: !!ser9a,
+    ser9aStole: null,
+    need,
     turn: dealer,
     jareyFirst: true,
     drawn: false,
@@ -220,9 +235,10 @@ export function beginRound(match, { rng = Math.random } = {}) {
   s.pile = [];
   s.melds = [];
   s.opened = [false, false, false, false];
-  s.need = INITIAL_MAN3A;
+  s.need = s.initialNeed || INITIAL_MAN3A;
   s.turn = s.dealer;
   s.jareyFirst = true;
+  s.ser9aStole = null;
   s.drawn = false;
   s.farchaLaid = false;
   s.farchaOption = null;
@@ -240,13 +256,14 @@ export function beginRound(match, { rng = Math.random } = {}) {
   return pass(s);
 }
 
-// End of the dealing animation: round 1 opens the frich vote ([Q-6]: existing
-// game votes in round 1 only); other rounds start play with the El Jarey.
+// End of the dealing animation: every round opens the frich vote (owner rule,
+// 2026-12-23). A cancelled deal deals again without a second vote; the
+// frichEveryRound setting can turn the vote off.
 export function finishDealing(state) {
   if (state.phase !== 'dealing') return fail('not_dealing', 'The cards are not being dealt.');
   const s = clone(state);
   s.deal = null;
-  if (s.round === 1 && !s.frichCancelled) {
+  if (s.frichEveryRound !== false && !s.frichCancelled) {
     s.phase = 'frich';
     s.frich = true;
     return pass(s);
@@ -297,6 +314,9 @@ export function draw(state, seat) {
   if (state.jareyFirst) return fail('jarey_throw_first', 'You are El Jarey: throw one card first (no draw).');
   if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
   if (state.drawn) return fail('already_drawn', 'You already drew from el carta. Throw one card or lay melds.');
+  if (state.ser9a && state.hands[seat].length >= SER9A_HAND_MAX) {
+    return fail('hand_full', 'Your hand is full (16 cards). Lay melds or throw.');
+  }
   const s = clone(state);
   const reshuffled = s.stock.length === 0 && s.pile.length > 0;
   const card = pickDrawCard(s);
@@ -528,7 +548,7 @@ export function addToMeld(state, seat, meldIndex, cardIds = []) {
       rejected.push(card);
       continue;
     }
-    if (scoreMeld([...meld.cards, card]) <= 0) {
+    if (!canExtendMeld(meld.cards, card)) {
       rejected.push(card);
       continue;
     }
@@ -591,6 +611,7 @@ export function throwCard(state, seat, cardId) {
   s.drawn = false;
   s.farchaLaid = false;
   s.farchaOption = null;
+  if (s.ser9aStole === seat) s.ser9aStole = null;
   if (s.jareyFirst) s.jareyFirst = false;
   if (!rest.some((c) => !c.j)) {
     closeRound(s, seat);
@@ -609,6 +630,120 @@ export function passTurn(state) {
   s.turn = (s.turn + 1) % SEATS;
   beginTurn(s);
   return pass(s);
+}
+
+// ---------- Ser9a mode (stealing mode, local play) ----------
+//
+// Ser9a turns the table into a cheating table:
+//   - any seat may take the top card of el carta at any time (even out of
+//     turn); the hand grows 14 -> 15 -> 16,
+//   - any seat may take the latest thrown card at any time,
+//   - any seat may take a card from a neighbour (right or left seat),
+//   - a seat that stole from el carta may throw once at any time (license kept
+//     in `ser9aStole` until that seat throws),
+//   - neighbours may hand cards to each other.
+// The normal turn order keeps running; these actions never move the turn.
+
+function handFull(seatState, seat) {
+  return seatState.hands[seat].length >= SER9A_HAND_MAX;
+}
+
+function neighbour(a, b) {
+  return (a + 1) % SEATS === b || (a + SEATS - 1) % SEATS === b;
+}
+
+// Steal the top card of el carta at any time (hand 14 -> 15 or 15 -> 16).
+export function ser9aStealDeck(state, seat) {
+  if (!state.ser9a) return fail('not_ser9a', 'Stealing is only allowed in Ser9a mode.');
+  if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
+  if (!Number.isInteger(seat) || seat < 0 || seat >= SEATS) return fail('bad_seat', 'No such seat.');
+  if (handFull(state, seat)) return fail('hand_full', 'That hand is full (16 cards).');
+  const s = clone(state);
+  const reshuffled = s.stock.length === 0 && s.pile.length > 0;
+  const card = pickDrawCard(s);
+  if (!card) return fail('stock_empty', 'El carta is empty.');
+  s.hands[seat].push(card);
+  s.ser9aStole = seat;
+  // On your own turn the steal counts as that turn's draw and offers Farcha.
+  if (s.turn === seat && !s.jareyFirst && !s.farchaLaid) {
+    s.drawn = true;
+    const f = findFarcha(s.hands[seat], { allowExtra: true });
+    s.farchaOption = f ? { seat, ...f, viaTake: false, afterDraw: true } : null;
+  }
+  return pass(s, { action: 'ser9a-steal-deck', card, seat, reshuffled });
+}
+
+// Take the latest thrown card at any time (not only the previous thrower).
+export function ser9aStealPile(state, seat) {
+  if (!state.ser9a) return fail('not_ser9a', 'Stealing is only allowed in Ser9a mode.');
+  if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
+  if (!Number.isInteger(seat) || seat < 0 || seat >= SEATS) return fail('bad_seat', 'No such seat.');
+  if (handFull(state, seat)) return fail('hand_full', 'That hand is full (16 cards).');
+  const card = state.pile[state.pile.length - 1];
+  if (!card) return fail('no_discard', 'There is no thrown card to take.');
+  const s = clone(state);
+  s.pile.pop();
+  s.hands[seat].push(card);
+  s.deuxieme = false;
+  return pass(s, { action: 'ser9a-steal-pile', card, seat });
+}
+
+// Take one card from the player on your right or left.
+export function ser9aStealNeighbor(state, thief, victim, { rng = Math.random } = {}) {
+  if (!state.ser9a) return fail('not_ser9a', 'Stealing is only allowed in Ser9a mode.');
+  if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
+  if (thief === victim || !neighbour(thief, victim)) {
+    return fail('not_neighbor', 'You can only take from the player on your right or your left.');
+  }
+  if (handFull(state, thief)) return fail('hand_full', 'That hand is full (16 cards).');
+  const hand = state.hands[victim] || [];
+  if (!hand.length) return fail('no_cards', 'That player has no cards.');
+  const s = clone(state);
+  const idx = Math.min(hand.length - 1, Math.max(0, Math.floor(rng() * hand.length)));
+  const [card] = s.hands[victim].splice(idx, 1);
+  s.hands[thief].push(card);
+  return pass(s, { action: 'ser9a-steal-neighbor', card, seat: thief, from: victim });
+}
+
+// Hand one card to the player on your right or left.
+export function ser9aGiveCard(state, fromSeat, toSeat, cardId) {
+  if (!state.ser9a) return fail('not_ser9a', 'Giving cards is only allowed in Ser9a mode.');
+  if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
+  if (fromSeat === toSeat || !neighbour(fromSeat, toSeat)) {
+    return fail('not_neighbor', 'You can only give a card to the player on your right or your left.');
+  }
+  if (handFull(state, toSeat)) return fail('hand_full', 'That hand is full (16 cards).');
+  const card = state.hands[fromSeat].find((c) => c.id === cardId);
+  if (!card) return fail('not_in_hand', 'That card is not in your hand.');
+  const s = clone(state);
+  s.hands[fromSeat] = s.hands[fromSeat].filter((c) => c.id !== cardId);
+  s.hands[toSeat].push(card);
+  return pass(s, { action: 'ser9a-give', card, from: fromSeat, to: toSeat });
+}
+
+// Throw out of turn: only the seat that stole from el carta holds the license.
+// On your own turn this is the normal throw.
+export function ser9aThrow(state, seat, cardId) {
+  if (!state.ser9a) return fail('not_ser9a', 'Out-of-turn throws are only allowed in Ser9a mode.');
+  if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
+  if (state.turn === seat) return throwCard(state, seat, cardId);
+  const card = state.hands[seat].find((c) => c.id === cardId);
+  if (!card) return fail('not_in_hand', 'That card is not in your hand.');
+  if (card.j) return fail('joker_cannot_throw', 'A Joker cannot be thrown. Close with a normal card.');
+  if (state.ser9aStole !== seat) {
+    return fail('ser9a_throw', 'Only the player who stole from el carta can throw out of turn.');
+  }
+  const s = clone(state);
+  s.hands[seat] = s.hands[seat].filter((c) => c.id !== cardId);
+  s.pile.push(card);
+  const rest = s.hands[seat];
+  s.deuxieme = !card.j && rest.some((c) => !c.j && c.s === card.s && c.r === card.r);
+  s.ser9aStole = null;
+  if (!rest.some((c) => !c.j)) {
+    closeRound(s, seat);
+    return pass(s, { action: 'ser9a-throw', card, closed: true, winner: seat, deuxieme: s.deuxieme });
+  }
+  return pass(s, { action: 'ser9a-throw', card, closed: false, deuxieme: s.deuxieme });
 }
 
 // ---------- Leftover Jokers ----------
@@ -711,7 +846,7 @@ export function botDiscard(state, seat) {
     for (const c of [...s.hands[seat]]) {
       let placed = false;
       for (const m of s.melds) {
-        if (scoreMeld([...m.cards, c]) > 0) {
+        if (canExtendMeld(m.cards, c)) {
           m.cards = orderMeldCards([...m.cards, c]);
           s.hands[seat] = s.hands[seat].filter((x) => x.id !== c.id);
           placed = true;
@@ -745,12 +880,19 @@ export function autoPlay(state, seat, { rng = Math.random } = {}) {
       });
     }
   }
-  if (!s.jareyFirst && !s.drawn && !s.farchaLaid && !s.jokerPlan && (s.stock.length > 0 || s.pile.length > 0)) {
+  if (
+    !s.jareyFirst &&
+    !s.drawn &&
+    !s.farchaLaid &&
+    !s.jokerPlan &&
+    !(s.ser9a && s.hands[seat].length >= SER9A_HAND_MAX) &&
+    (s.stock.length > 0 || s.pile.length > 0)
+  ) {
     const d = draw(s, seat);
     if (d.ok) {
       s = d.state;
       actions.push({ type: 'draw', card: d.card, reshuffled: !!d.reshuffled });
-    } else if (d.error.code !== 'stock_empty') {
+    } else if (d.error.code !== 'stock_empty' && d.error.code !== 'hand_full') {
       return d;
     }
   }

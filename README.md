@@ -49,13 +49,22 @@ http://127.0.0.1:4174/app/ in a browser. No install step and no dependencies
 shared assets.
 
 Local play is one human against Sinek, Am Salah and Khalti Zohra: choose a
-target (601, 1001, 1201, 1501), vote frich on round 1, then drag and drop.
+target (601, 1001, 1201, 1501), vote frich in every round, then drag and drop.
 The table is a fixed 1440×900 landscape frame scaled to fit. Rules include
-Man3a 71 then value+1, Farcha from 14 cards, taking the latest thrown card
-only when it opens Man3a or closes Farcha, Deuxième locks, el carta reshuffle
-from the pile, per-player visible melds that any opened player can add to,
-leftover Joker gifts, Kaf scoring and X marks. A 45-second turn clock
-auto-draws if needed and throws a random normal card. Sound is synthesized in
+Man3a 71 then value+1 (Settings: thinking time 10–120 s, opening Man3a 30–150,
+frich every round on/off, Ser9a stealing mode), draw to 15 cards before
+throwing, laying or Farcha, one Joker per meld, melds extended only in their
+canonical place (5-6-Joker takes 4, 7 or 8; nothing after a high Ace), Farcha
+from 15 cards, taking the latest thrown card only when it opens Man3a or closes
+Farcha, Deuxième locks with a table badge, el carta reshuffle from the pile,
+per-player visible melds that any opened player can add to, leftover Joker
+gifts, Kaf scoring and X marks. Number cards use clean SVG faces with the
+right pip count (assets/cardface.js); J, Q, K and Jokers use the atlas. A turn
+clock auto-draws if needed and throws a random normal card. Ser9a mode (local)
+adds stealing from el carta, the thrown pile or a neighbour at any time (hands
+14 → 15 → 16), giving cards to a neighbour, out-of-turn throws only after a
+steal from el carta, a 1 ms steal flight per source, and private neighbour
+chat with /Name. Sound is synthesized in
 the browser and the house radio loads the Ramadan playlist and café ambience
 through the official YouTube IFrame API (with a skip vote and an offline
 fallback).

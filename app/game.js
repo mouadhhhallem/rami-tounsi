@@ -3,7 +3,7 @@
 // chips with fanned card backs, gold turn timer, thrown pile in the center of
 // the tapis. Rules come from engine/rami-engine.js (confirmed rules in RULEBOOK.md).
 
-import { TARGETS, FRICH_SECONDS, xMarks, orderMeldCards, scoreMeld } from '../engine/rami-engine.js';
+import { TARGETS, FRICH_SECONDS, xMarks, orderMeldCards, canExtendMeld, scoreMeld } from '../engine/rami-engine.js';
 import {
   createMatch,
   beginRound,
@@ -25,7 +25,13 @@ import {
   botLay,
   botDiscard,
   autoPlay as autoPlayIntent,
+  ser9aStealDeck,
+  ser9aStealPile,
+  ser9aStealNeighbor,
+  ser9aGiveCard,
+  ser9aThrow,
 } from '../engine/rami-table.js';
+import { cardFaceCssUri, isFaceArt } from '../assets/cardface.js';
 import { sound } from './sound.js';
 import { music } from './music.js';
 
@@ -44,6 +50,49 @@ const RANK_LABEL = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 
 const SUIT_SYMBOL = ['♥', '♦', '♣', '♠'];
 
 const TURN_SECONDS = 45;
+
+// ---------- Local settings (menu > Settings, saved in localStorage) ----------
+
+const SETTINGS_KEY = 'rami:settings';
+const DEFAULT_SETTINGS = {
+  thinkSeconds: 45, // thinking time for every player's turn
+  man3a: 71, // opening Man3a score
+  frichEveryRound: true, // ask the frich vote in every round
+  ser9a: false, // Ser9a stealing mode (local play)
+};
+
+function clampInt(v, lo, hi, dflt) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : dflt;
+}
+
+function loadSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || 'null');
+    if (raw && typeof raw === 'object') {
+      return {
+        thinkSeconds: clampInt(raw.thinkSeconds, 10, 120, DEFAULT_SETTINGS.thinkSeconds),
+        man3a: clampInt(raw.man3a, 30, 150, DEFAULT_SETTINGS.man3a),
+        frichEveryRound: raw.frichEveryRound !== false,
+        ser9a: raw.ser9a === true,
+      };
+    }
+  } catch {}
+  return { ...DEFAULT_SETTINGS };
+}
+
+const SETTINGS = loadSettings();
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(SETTINGS));
+  } catch {}
+}
+
+function turnSeconds() {
+  return SETTINGS.thinkSeconds || TURN_SECONDS;
+}
+
 const DESIGN_W = 1440;
 const DESIGN_H = 900;
 const CARD_R = 1.72; // height / width of every card
@@ -99,24 +148,36 @@ const W5 = [127, 129, 129, 173, 174];
 const Y5 = 1062;
 const H5 = 194;
 
-// Every card gets the same box (w x w*CARD_R). The atlas cell is fitted on
-// both axes so all cards have the same size and shape.
+// Every card gets the same box (w x w*CARD_R). Number cards (A, 2..10) use a
+// clean SVG face with the right number of pips (assets/cardface.js); J, Q, K
+// and the Jokers use the vintage atlas cell, fitted on both axes.
+const cardStyleCache = new Map();
 function cardStyle(c, w) {
-  const base = c.s * 13 + c.r - 1;
-  const k = c.j ? 53 + ((c.d || 0) % 2) : base + (base >= 19 ? 1 : 0);
-  const row = (k / 10) | 0;
-  const col = k % 10;
-  const r5 = row === 5;
-  const cw = r5 ? W5[col] : W[col];
-  const ch = r5 ? H5 : H[row];
-  const cx = r5 ? X5[col] : X[row][col];
-  const cy = r5 ? Y5 : Y[row];
+  const key = `${c.j ? `j${c.d || 0}` : `${c.s}-${c.r}`}@${w}`;
+  const hit = cardStyleCache.get(key);
+  if (hit) return hit;
   const h = w * CARD_R;
-  const sx = SW * (w / cw);
-  const sy = SH * (h / ch);
-  const px = -cx * (w / cw);
-  const py = -cy * (h / ch);
-  return `width:${w}px;height:${h.toFixed(1)}px;background-size:${sx.toFixed(1)}px ${sy.toFixed(1)}px;background-position:${px.toFixed(1)}px ${py.toFixed(1)}px`;
+  let style;
+  if (!isFaceArt(c)) {
+    style = `width:${w}px;height:${h.toFixed(1)}px;background-image:${cardFaceCssUri(c)};background-size:100% 100%;background-position:0 0;background-repeat:no-repeat`;
+  } else {
+    const base = c.s * 13 + c.r - 1;
+    const k = c.j ? 53 + ((c.d || 0) % 2) : base + (base >= 19 ? 1 : 0);
+    const row = (k / 10) | 0;
+    const col = k % 10;
+    const r5 = row === 5;
+    const cw = r5 ? W5[col] : W[col];
+    const ch = r5 ? H5 : H[row];
+    const cx = r5 ? X5[col] : X[row][col];
+    const cy = r5 ? Y5 : Y[row];
+    const sx = SW * (w / cw);
+    const sy = SH * (h / ch);
+    const px = -cx * (w / cw);
+    const py = -cy * (h / ch);
+    style = `width:${w}px;height:${h.toFixed(1)}px;background-size:${sx.toFixed(1)}px ${sy.toFixed(1)}px;background-position:${px.toFixed(1)}px ${py.toFixed(1)}px`;
+  }
+  cardStyleCache.set(key, style);
+  return style;
 }
 
 function cardName(c) {
@@ -200,6 +261,9 @@ let pendingFrom = new Map();
 let scoreHistory = []; // per-round score snapshots for the paper arrows
 let scoreHistoryIndex = -1; // -1 = live scores
 let lastDrop = null; // debug: last hand drop decision
+let ser9aChat = []; // private neighbour chat lines (Ser9a mode, local play)
+let ser9aTarget = 1; // current private chat partner: 1 = right, 3 = left
+let ser9aBotTimer = null; // guards the single bot-steal chain
 
 function resetScoreHistory() {
   scoreHistory = [];
@@ -244,6 +308,7 @@ function onlineMode() {
 let menuView = 'home'; // 'home' | 'target' | 'help'
 let paused = false;
 let pauseHelp = false;
+let pauseSettings = false;
 let pauseRemainMs = 0;
 let focusAfterRenderSelector = null;
 let pTimerSeq = 0;
@@ -307,7 +372,7 @@ function armTimer(seconds) {
 
 function clockLeft() {
   if (!G) return 0;
-  if (G.phase === 'dealing') return TURN_SECONDS;
+  if (G.phase === 'dealing') return G.timerTotal || turnSeconds();
   if (paused && !onlineMode()) {
     if (G.over || G.showResult || G.jokerPlan) return 0;
     return Math.max(0, Math.ceil(pauseRemainMs / 1000));
@@ -383,7 +448,7 @@ function uiDefaults() {
     hidePile: null,
     landPile: false,
     deadline: 0,
-    timerTotal: TURN_SECONDS,
+    timerTotal: turnSeconds(),
     shown: [0, 0, 0, 0],
   };
 }
@@ -422,13 +487,25 @@ function startMatch(target) {
   cancelAllLater();
   paused = false;
   pauseHelp = false;
+  pauseSettings = false;
+  ser9aBotTimer = null;
   pauseRemainMs = 0;
   audioOpen = false;
   audioResumeOnClose = false;
   menuView = 'home';
   const others = [1, 2, 3].map(() => TARGETS[Math.floor(Math.random() * TARGETS.length)]);
   G = null;
-  adopt(createMatch({ myVote: target, otherVotes: others }));
+  ser9aChat = [];
+  ser9aTarget = 1;
+  adopt(
+    createMatch({
+      myVote: target,
+      otherVotes: others,
+      initialNeed: SETTINGS.man3a,
+      frichEveryRound: SETTINGS.frichEveryRound,
+      ser9a: SETTINGS.ser9a,
+    })
+  );
   Object.assign(G, uiDefaults());
   startRound();
 }
@@ -437,7 +514,7 @@ function startMatch(target) {
 function beginDealUI(flashMsg = '') {
   seq++;
   Object.assign(G, uiDefaults(), { flash: flashMsg });
-  armTimer(TURN_SECONDS);
+  armTimer(turnSeconds());
   pending = [];
   selected.clear();
   enterIds = new Set();
@@ -514,6 +591,7 @@ function finishDeal() {
   } else {
     announceTurn(flash);
   }
+  if (G.ser9a) scheduleSer9aBot();
   // The class is already on the rendered cards; clear so later renders do not replay it.
   enterIds = new Set();
   enterDelay = new Map();
@@ -861,7 +939,7 @@ function announceTurn(flash = '') {
   if (!G || G.phase !== 'play' || G.over) return;
   pending = [];
   selected.clear();
-  armTimer(TURN_SECONDS);
+  armTimer(turnSeconds());
   G.timeoutBusy = false;
   if (flash) G.flash = flash;
   const pre = G.flash ? G.flash + ' ' : '';
@@ -909,6 +987,12 @@ function finishThrowUI(res, p, from, flash, power = 1) {
   G.hidePile = res.card.id;
   G.flash = '';
   animThrow(p, res.card, from, power);
+  // Ser9a out-of-turn throw: the turn does not move, so do not re-arm the clock.
+  if (res.action === 'ser9a-throw' && res.state.turn !== p && !res.closed) {
+    G.msg = flash || G.msg;
+    render();
+    return;
+  }
   if (res.closed) {
     // Let the closing card land on the pile before the result card appears.
     const g = G;
@@ -1023,9 +1107,17 @@ function scheduleBotTurn() {
       if (d.ok) {
         adopt(d.state);
         animBotDraw(p);
-      } else if (d.error.code !== 'stock_empty') {
+      } else if (d.error.code !== 'stock_empty' && d.error.code !== 'hand_full') {
         return actionError(d);
       }
+    }
+    // Farcha is offered on the 15-card hand after the draw or the take.
+    if (!took && G.farchaOption && G.farchaOption.seat === p) {
+      const f = botFarcha(G, p);
+      if (!f.ok) return actionError(f);
+      adopt(f.state);
+      roundOverUI();
+      return;
     }
     const lay = botLay(G, p);
     if (lay.ok) {
@@ -1200,9 +1292,18 @@ function humanDraw() {
   enterFrom = new Map();
 }
 
-// New rule: take the latest thrown card when it enables Man3a or Farcha.
+// Take the latest thrown card. Normal game: only on your turn when it enables
+// Man3a or Farcha. Ser9a mode: any time, any thrown card.
 function takeLatestCard() {
+  if (ser9aReady() && !humanTurnReady()) {
+    ser9aPileSteal();
+    return;
+  }
   if (!humanTurnReady()) return;
+  if (ser9aReady()) {
+    ser9aPileSteal();
+    return;
+  }
   const offer = takeOffer();
   if (!offer) return;
   if (onlineMode()) {
@@ -1230,21 +1331,30 @@ function takeLatestCard() {
 }
 
 function humanThrow(card, auto = false, src = null, power = 1) {
-  if (humanTurnReady() && card && onlineMode()) {
+  if (!card) return;
+  if (humanTurnReady() && onlineMode()) {
     if (online.spectator) return;
     online.throwPower = power;
     sendAction('throw', { cardId: card.id });
     return;
   }
-  if (!humanTurnReady() || !card) return;
+  const myTurn = humanTurnReady();
+  const ser9aThrowNow = !myTurn && ser9aThrowReady();
+  if (!myTurn && !ser9aThrowNow) {
+    if (G && G.ser9a && ser9aReady() && G.ser9aStole !== 0) {
+      actionError({ error: { message: 'Only the player who stole from el carta can throw out of turn.' } });
+    }
+    return;
+  }
   const from = src || cardSource(card.id, G);
-  const res = throwCard(G, 0, card.id);
+  const res = myTurn ? throwCard(G, 0, card.id) : ser9aThrow(G, 0, card.id);
   if (!res.ok) return actionError(res);
   pending = pending.filter((id) => id !== card.id);
   selected.clear();
+  const deux = res.deuxieme || (res.state && res.state.deuxieme);
   const flash = auto
-    ? `Time is up: you threw ${cardName(res.card)}.${res.deuxieme ? ' Deuxième!' : ''}`
-    : `You threw ${cardName(res.card)}.${res.deuxieme ? ' Deuxième!' : ''}`;
+    ? `Time is up: you threw ${cardName(res.card)}.${deux ? ' Deuxième!' : ''}`
+    : `You threw ${cardName(res.card)}.${deux ? ' Deuxième!' : ''}`;
   finishThrowUI(res, 0, from, flash, power);
 }
 
@@ -1378,6 +1488,231 @@ function addCardsToMeld(cards, index) {
   render();
 }
 
+// ---------- Ser9a mode (stealing mode, local play) ----------
+
+function ser9aReady() {
+  return !!(G && G.ser9a && !onlineMode() && !paused && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult);
+}
+
+// Out-of-turn throw is open only to the seat that stole from el carta.
+function ser9aThrowReady() {
+  return ser9aReady() && G.turn !== 0 && G.ser9aStole === 0;
+}
+
+// Deliberately almost invisible: a 1 ms flight (0.001 s) with its own colour
+// trail per source (deck, thrown pile, neighbour, give).
+function ser9aFly(card, from, to, kind) {
+  if (!fxLayer) return;
+  const el = kind === 'deck' ? makeFlyBack(60) : makeFlyFace(card, W_HAND);
+  el.classList.add('fast-steal', `fast-${kind}`);
+  fly(el, from, to, { rot0: 0, rot1: 0, arc: 0, dur: 1 });
+}
+
+function ser9aDeckSteal() {
+  if (!ser9aReady()) return;
+  if (G.hands[0].length >= 16) {
+    sound.error();
+    toast('Your hand is full (16 cards). Lay melds or throw.');
+    return;
+  }
+  const res = ser9aStealDeck(G, 0);
+  if (!res.ok) return actionError(res);
+  adopt(res.state);
+  pending = [];
+  selected.clear();
+  takeCacheState = null;
+  const to = handSlotCenterId(G, res.card.id, []);
+  ser9aFly(res.card, DECK, to, 'deck');
+  sound.pick();
+  G.msg = `You stole ${cardName(res.card)} from el carta. Your hand: ${G.hands[0].length} cards. You may throw any time now.`;
+  render();
+}
+
+function ser9aPileSteal() {
+  if (!ser9aReady()) return;
+  if (!G.pile.length) {
+    sound.error();
+    toast('There is no thrown card to take.');
+    return;
+  }
+  if (G.hands[0].length >= 16) {
+    sound.error();
+    toast('Your hand is full (16 cards). Lay melds or throw.');
+    return;
+  }
+  const res = ser9aStealPile(G, 0);
+  if (!res.ok) return actionError(res);
+  adopt(res.state);
+  pending = [];
+  selected.clear();
+  takeCacheState = null;
+  const to = handSlotCenterId(G, res.card.id, []);
+  ser9aFly(res.card, { x: PILE.x, y: PILE.y }, to, 'pile');
+  sound.pick();
+  G.msg = `You stole ${cardName(res.card)} from the thrown pile. Your hand: ${G.hands[0].length} cards.`;
+  render();
+}
+
+function ser9aStealFrom(seat) {
+  if (!ser9aReady()) return;
+  if (seat !== 1 && seat !== 3) {
+    toast('You can only take from the player on your right or left.');
+    return;
+  }
+  if (G.hands[0].length >= 16) {
+    sound.error();
+    toast('Your hand is full (16 cards). Lay melds or throw.');
+    return;
+  }
+  const res = ser9aStealNeighbor(G, 0, seat);
+  if (!res.ok) return actionError(res);
+  adopt(res.state);
+  pending = [];
+  selected.clear();
+  takeCacheState = null;
+  const to = handSlotCenterId(G, res.card.id, []);
+  ser9aFly(res.card, seatPos(seat), to, 'neighbor');
+  sound.pick();
+  G.msg = `You took a card from ${NAMES[seat]}. Your hand: ${G.hands[0].length} cards.`;
+  render();
+}
+
+function ser9aGive(seat, card) {
+  if (!ser9aReady() || !card) return;
+  const from = handSlotCenterId(G, card.id, []);
+  const res = ser9aGiveCard(G, 0, seat, card.id);
+  if (!res.ok) return actionError(res);
+  adopt(res.state);
+  pending = pending.filter((id) => id !== card.id);
+  selected.clear();
+  ser9aFly(card, from, seatPos(seat), 'give');
+  sound.pick();
+  G.msg = `You gave ${cardName(card)} to ${NAMES[seat]}. Your hand: ${G.hands[0].length} cards.`;
+  render();
+}
+
+// ---------- Ser9a private neighbour chat ----------
+
+const SUIT_WORDS = {
+  '♥': 0, hearts: 0, heart: 0, h: 0,
+  '♦': 1, diamonds: 1, diamond: 1, d: 1,
+  '♣': 2, clubs: 2, club: 2, c: 2,
+  '♠': 3, spades: 3, spade: 3, s: 3,
+};
+
+// "7♥", "7h", "7 of hearts", "Q♠" -> { r, s, text }.
+function parseCardRef(text) {
+  const m = String(text || '').match(/(?:^|[^\w])(10|[2-9]|[ajqk])\s*(?:of\s*)?(♥|♦|♣|♠|hearts?|diamonds?|clubs?|spades?|[hdsc](?![a-z]))/i);
+  if (!m) return null;
+  const r = { a: 1, j: 11, q: 12, k: 13 }[m[1].toLowerCase()] || Number(m[1]);
+  const s = SUIT_WORDS[m[2].toLowerCase()];
+  if (!r || s == null) return null;
+  return { r, s, text: `${RANK_LABEL[r]}${SUIT_SYMBOL[s]}` };
+}
+
+function ser9aNeighborByName(token) {
+  const key = String(token || '').toLowerCase().replace(/\s+/g, '');
+  if (!key) return null;
+  if (key === 'right' || key === 'yamin') return 1;
+  if (key === 'left' || key === 'yassar') return 3;
+  return [1, 3].find((seat) => {
+    const name = String(NAMES[seat] || '').toLowerCase();
+    const first = name.split(/\s+/)[0];
+    return key === name.replace(/\s+/g, '') || key === first;
+  }) || null;
+}
+
+// Private message to a neighbour: "/Sinek do you have 7♥?" or "/Sinek give 7♥".
+// The message only ever goes to that one neighbour and only to the two seats
+// beside you. A neighbour answers honestly whether he holds the card.
+function sendSer9aChat(text) {
+  if (!G || !G.ser9a) return;
+  const raw = String(text || '').trim();
+  if (!raw) return;
+  const clear = () => {
+    const el = document.getElementById('chat-input');
+    if (el) {
+      el.value = '';
+      el.focus({ preventScroll: true });
+    }
+  };
+  const m = raw.match(/^\/([^\s]+)\s*(.*)$/);
+  if (!m) {
+    toast('Start with / and the name of the player on your right or left.');
+    return;
+  }
+  const target = ser9aNeighborByName(m[1]);
+  if (!target) {
+    toast('You can only talk to the player on your right or left.');
+    return;
+  }
+  const body = m[2].trim();
+  ser9aTarget = target;
+  if (!body) {
+    render();
+    return;
+  }
+  ser9aChat.push({ from: 0, to: target, text: body });
+  const giveMatch = body.match(/^give\s+(.+)$/i);
+  const ref = parseCardRef(giveMatch ? giveMatch[1] : body);
+  if (giveMatch) {
+    const card = ref ? G.hands[0].find((c) => !c.j && c.r === ref.r && c.s === ref.s) : null;
+    if (!card) {
+      ser9aChat.push({ from: target, to: 0, text: ref ? `You do not have ${ref.text}.` : 'Which card? Write /Name give 7♥.' });
+    } else {
+      ser9aChat.push({ from: target, to: 0, text: 'Ok.' });
+      clear();
+      render();
+      ser9aGive(target, card);
+      return;
+    }
+  } else if (ref) {
+    const has = G.hands[target].some((c) => !c.j && c.r === ref.r && c.s === ref.s);
+    ser9aChat.push({ from: target, to: 0, text: has ? `Yes, I have ${ref.text}.` : `No, I do not have ${ref.text}.` });
+  } else {
+    ser9aChat.push({ from: target, to: 0, text: 'Ok.' });
+  }
+  if (ser9aChat.length > 80) ser9aChat = ser9aChat.slice(-80);
+  clear();
+  render();
+}
+
+// Bots also steal from el carta / the thrown pile now and then in Ser9a mode.
+function scheduleSer9aBot() {
+  if (!G || !G.ser9a || onlineMode() || ser9aBotTimer) return;
+  const g = G;
+  const s = seq;
+  ser9aBotTimer = later(() => {
+    ser9aBotTimer = null;
+    if (G !== g || seq !== s || !G || !G.ser9a || G.phase !== 'play' || G.over || G.jokerPlan || G.showResult) return;
+    if (drag) {
+      scheduleSer9aBot();
+      return;
+    }
+    const seats = [1, 2, 3].filter((x) => G.hands[x].length < 16);
+    if (seats.length && Math.random() < 0.8) {
+      const seat = seats[Math.floor(Math.random() * seats.length)];
+      const useDeck = (G.stock.length > 0 || G.pile.length > 0) && Math.random() < 0.6;
+      let res = null;
+      if (useDeck) {
+        res = ser9aStealDeck(G, seat);
+        if (res.ok) {
+          adopt(res.state);
+          ser9aFly(res.card, DECK, seatPos(seat), 'deck');
+        }
+      } else if (G.pile.length) {
+        res = ser9aStealPile(G, seat);
+        if (res.ok) {
+          adopt(res.state);
+          ser9aFly(res.card, { x: PILE.x, y: PILE.y }, seatPos(seat), 'pile');
+        }
+      }
+      if (res && res.ok) render();
+    }
+    scheduleSer9aBot();
+  }, 4800 + Math.random() * 4200);
+}
+
 // ---------- Hand reorder + drag and drop ----------
 
 function applyHandOrder() {
@@ -1438,17 +1773,10 @@ function inCenterArea(f) {
   return Math.abs(f.x - PILE.x) < 262 && Math.abs(f.y - PILE.y) < 182;
 }
 
-// True only when the dropped cards are a real placement: they form a meld or
-// at least one of them fits a meld already on the table. A card that can take
-// a Joker's place in a meld also counts (the Joker represents that card).
+// True only when the dropped card is a real placement on that meld. The meld
+// has one reading: the card fits at an end or in the Joker's seat.
 function cardFitsMeld(card, meldCards) {
-  if (scoreMeld([...meldCards, card]) > 0) return true;
-  for (let i = 0; i < meldCards.length; i++) {
-    if (!meldCards[i].j) continue;
-    const swapped = meldCards.map((c, k) => (k === i ? card : c));
-    if (scoreMeld(swapped) > 0) return true;
-  }
-  return false;
+  return canExtendMeld(meldCards, card);
 }
 
 function centerPlacementAttempt(cards) {
@@ -1544,8 +1872,9 @@ function onPointerDown(e) {
   if (!el) return;
   const kind = el.dataset.drag;
   // Hand cards can always be picked up, reordered and multi-selected, even
-  // while another seat is playing; only rule actions require your turn.
-  if (G.turn !== 0 && kind !== 'hand' && kind !== 'pending') return;
+  // while another seat is playing; only rule actions require your turn. In
+  // Ser9a mode el carta can be dragged at any time.
+  if (G.turn !== 0 && kind !== 'hand' && kind !== 'pending' && !(G.ser9a && kind === 'stock')) return;
   let card = null;
   let cards = [];
   if (kind === 'stock') {
@@ -1633,8 +1962,10 @@ window.addEventListener('pointerup', (e) => {
   if (d.kind === 'stock') {
     const z = zoneAt(e.clientX, e.clientY);
     const zname = z ? z.dataset.zone : null;
-    if (!d.moved || zname === 'hand') humanDraw();
-    else render();
+    if (!d.moved || zname === 'hand') {
+      if (G.ser9a && !onlineMode()) ser9aDeckSteal();
+      else humanDraw();
+    } else render();
     return;
   }
 
@@ -1658,14 +1989,27 @@ window.addEventListener('pointerup', (e) => {
   }
   if (d.kind === 'hand' && !d.wasSelected && selected.size) selected.clear();
 
+  // Ser9a: give a card to the neighbour on your right or left by dropping it
+  // on their name plate.
+  if (d.kind === 'hand' && ser9aReady() && d.cards.length === 1) {
+    const over = document.elementFromPoint(e.clientX, e.clientY);
+    const seatEl = over && over.closest ? over.closest('.chip[data-seat]') : null;
+    const seat = seatEl ? +seatEl.dataset.seat : null;
+    if (seat === 1 || seat === 3) {
+      ser9aGive(seat, d.card);
+      return;
+    }
+  }
+
   // Dropping cards in the middle as a placement is refused (+50) only when
   // those cards really belong on a meld. A plain throw in the centre is just
   // a throw, and with no meld able to take the card there is never a penalty.
-  if (d.kind === 'hand' && humanTurnReady()) {
+  const canAct = humanTurnReady() || ser9aThrowReady();
+  if (d.kind === 'hand' && canAct) {
     const multi = d.cards.length > 1;
     const centerDrop =
       zname !== 'stage' && zname !== 'meld' && zname !== 'hand' && inCenterArea(f);
-    if (centerDrop && centerPlacementAttempt(d.cards)) {
+    if (humanTurnReady() && centerDrop && centerPlacementAttempt(d.cards)) {
       selected.clear();
       centerPenaltyAction();
       return;
@@ -1824,12 +2168,17 @@ function chipHTML(i) {
   const active = G.turn === i && !G.over && !G.showResult && !G.jokerPlan;
   const cls = i === 1 ? 'seat1' : i === 2 ? 'seat2' : 'seat3';
   const n = countFor(i);
+  const steal =
+    G.ser9a && !onlineMode() && (i === 1 || i === 3) && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult
+      ? `<button class="steal-btn" data-action="ser9a-steal" data-seat="${i}" title="Take a card from ${escapeHTML(NAMES[i])}" aria-label="Steal a card from ${escapeHTML(NAMES[i])}">✋</button>`
+      : '';
   return `<div class="chip ${cls} ${active && playing ? 'active' : ''}" data-seat="${i}">
     <div class="avatar">${escapeHTML(NAMES[i][0] || '?')}</div>
     <div class="chip-txt">
       <div class="chip-name">${escapeHTML(NAMES[i])}</div>
       <span class="chip-count">${n} card${n === 1 ? '' : 's'}</span>
     </div>
+    ${steal}
   </div>`;
 }
 
@@ -1838,7 +2187,7 @@ function youChipHTML() {
   const watching = onlineMode() && online.spectator;
   const active = G.turn === 0 && !G.over && !G.showResult && !G.jokerPlan;
   const n = countFor(0);
-  return `<div class="chip you ${watching ? 'watching' : ''} ${active && playing ? 'active' : ''}">
+  return `<div class="chip you ${watching ? 'watching' : ''} ${active && playing ? 'active' : ''}" data-seat="0">
     <div class="avatar">${escapeHTML((NAMES[0] || 'Y')[0])}</div>
     <div class="chip-txt">
       <div class="chip-name">${escapeHTML(NAMES[0] || 'You')}</div>
@@ -1854,8 +2203,11 @@ function reactBarHTML() {
 }
 
 function fanHTML(seat) {
+  // The top seat has no card fan: the top centre holds the timer capsule, his
+  // name plate and his melds, and his card count already sits on the plate.
+  if (seat === 2) return '';
   const n = countFor(seat);
-  const w = seat === 2 ? 78 : 82;
+  const w = 82;
   const h = w * CARD_R;
   const cfg =
     seat === 2
@@ -1909,13 +2261,10 @@ function feltMeldsHTML() {
   let out = '';
   const top = meldEntries(2);
   if (top.length) {
-    const left = top.filter((_, i) => i % 2 === 0);
-    const right = top.filter((_, i) => i % 2 === 1);
-    const half = (list) =>
-      list.length
-        ? `<div class="meldhalf"><div class="meld-list">${list.map((x) => meldHTML(x.m, x.idx)).join('')}</div></div>`
-        : '<div class="meldhalf"></div>';
-    out += `<div class="meldzone owner2" data-owner="2">${half(left)}${half(right)}</div>`;
+    // Am Salah's melds sit in front of him, under his name plate, not in the centre.
+    out += `<div class="meldzone owner2" data-owner="2"><div class="meld-list">${top
+      .map((x) => meldHTML(x.m, x.idx))
+      .join('')}</div></div>`;
   }
   for (const owner of [3, 1]) {
     const entries = meldEntries(owner);
@@ -2091,7 +2440,7 @@ function counterHTML() {
       sub = 'drop melds on a slot';
     }
   } else if (!info.count) {
-    lbl = 'Man3a <b>71</b>';
+    lbl = `Man3a <b>${need}</b>`;
     big = `${need}<small>to go</small>`;
     sub = 'needs a pure run (no Joker)';
   } else if (info.valid && info.value >= need) {
@@ -2128,12 +2477,28 @@ function counterHTML() {
 
 function timerHTML() {
   const left = clockLeft();
-  const total = G.timerTotal || TURN_SECONDS;
+  const total = G.timerTotal || turnSeconds();
   const frac = Math.max(0, Math.min(1, left / total));
-  const hurry = left <= 5 && left > 0 && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult && (!paused || onlineMode());
-  return `<div class="timer ${hurry ? 'hurry' : ''} ${paused ? 'paused' : ''}" id="clock-panel">
-      <svg viewBox="0 0 86 86"><circle class="timer-ring-bg" cx="43" cy="43" r="${RING_R}"/><circle class="timer-ring" id="clock-ring" cx="43" cy="43" r="${RING_R}" stroke-dasharray="${RING_C.toFixed(1)}" stroke-dashoffset="${(RING_C * (1 - frac)).toFixed(1)}"/></svg>
-      <span class="timer-num" id="clock-num">${G.phase === 'dealing' && !paused ? '··' : Math.max(0, left)}<small>${G.phase === 'dealing' && !paused ? '' : 's'}</small></span>
+  const dealing = G.phase === 'dealing' && !paused;
+  const running = G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult && (!paused || onlineMode());
+  const hurry = left <= 5 && left > 0 && running;
+  const mine = running && G.turn === 0;
+  const who = !running
+    ? G.phase === 'frich'
+      ? 'Frich vote'
+      : G.phase === 'dealing'
+        ? 'Dealing'
+        : 'Table'
+    : G.turn === 0
+      ? 'Your turn'
+      : `${NAMES[G.turn]}'s turn`;
+  return `<div class="timer ${hurry ? 'hurry' : ''} ${paused ? 'paused' : ''} ${mine ? 'mine' : ''}" id="clock-panel" role="timer" aria-label="${who}: ${Math.max(0, left)} seconds left">
+      <span class="timer-ringwrap"><svg viewBox="0 0 86 86"><circle class="timer-ring-bg" cx="43" cy="43" r="${RING_R}"/><circle class="timer-ring" id="clock-ring" cx="43" cy="43" r="${RING_R}" stroke-dasharray="${RING_C.toFixed(1)}" stroke-dashoffset="${(RING_C * (1 - frac)).toFixed(1)}"/></svg></span>
+      <span class="timer-core">
+        <span class="timer-who">${escapeHTML(who)}</span>
+        <span class="timer-num" id="clock-num">${dealing ? '··' : Math.max(0, left)}<small>${dealing ? '' : 's'}</small></span>
+      </span>
+      <span class="timer-foot">${total}s</span>
     </div>`;
 }
 
@@ -2147,7 +2512,7 @@ function frichHTML() {
   return `<div class="pop">
     <div class="pop-card">
       <h2>Frich?</h2>
-      <p>All 4 players see their cards. Vote frich to cancel the deal. One “no” means the round is played.</p>
+      <p>All 4 players see their cards. Vote frich to cancel the deal. One “no” means the round is played. Frich is asked again in every round.</p>
       <p>Time: <b id="frich-count">${clockLeft()}</b> s · ${onlineMode() ? 'Every human seat votes; the house seats roll when all have voted.' : 'You are El Jarey this deal.'}</p>
       <div class="cards">${G.hands[0]
         .map((c) => `<div class="c card3d" style="${cardStyle(c, 40)}"></div>`)
@@ -2244,6 +2609,33 @@ function chatHTML() {
   </div>`;
 }
 
+// Private neighbour chat for Ser9a mode (local play). One conversation at a
+// time: the player on the right or the player on the left.
+function ser9aChatHTML() {
+  if (ser9aTarget !== 1 && ser9aTarget !== 3) ser9aTarget = 1;
+  const lines = ser9aChat
+    .filter((m) => (m.from === 0 && m.to === ser9aTarget) || (m.from === ser9aTarget && m.to === 0))
+    .slice(-30)
+    .map((m) => {
+      const who = m.from === 0 ? 'You' : NAMES[m.from];
+      const text = m.from === 0 ? `to ${NAMES[m.to]}: ${m.text}` : m.text;
+      return `<div class="chat-line${m.from === 0 ? ' mine' : ''}"><b>${escapeHTML(who)}</b><span>${escapeHTML(text)}</span></div>`;
+    })
+    .join('');
+  const first = (NAMES[ser9aTarget] || '').split(/\s+/)[0] || 'right';
+  return `<div class="chat ser9a-chat" id="chat-panel" aria-label="Private chat with your neighbour">
+    <div class="ser9a-tabs">
+      <button class="ser9a-tab ${ser9aTarget === 3 ? 'is-on' : ''}" data-action="ser9a-chat-left" title="Private chat with ${escapeHTML(NAMES[3])}">◀ ${escapeHTML(NAMES[3])}</button>
+      <button class="ser9a-tab ${ser9aTarget === 1 ? 'is-on' : ''}" data-action="ser9a-chat-right" title="Private chat with ${escapeHTML(NAMES[1])}">${escapeHTML(NAMES[1])} ▶</button>
+    </div>
+    <div class="chat-log" id="chat-log">${lines || `<p class="chat-empty">Whisper to ${escapeHTML(NAMES[ser9aTarget])}. Write /${escapeHTML(first)} 7♥ to ask about a card, or /${escapeHTML(first)} give 7♥.</p>`}</div>
+    <form class="chat-form" data-chat-form>
+      <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="/${escapeHTML(first)} message" aria-label="Private message to your neighbour">
+      <button type="submit" class="chat-send" aria-label="Send">➤</button>
+    </form>
+  </div>`;
+}
+
 function gameHTML() {
   return `<div class="frame-bg" aria-hidden="true"></div>
     ${controlsHTML()}
@@ -2254,13 +2646,16 @@ function gameHTML() {
     ${timerHTML()}
     <div class="zone pile ${G.deuxieme ? 'locked' : ''}" data-zone="pile" data-action="take-pile" title="${G.deuxieme ? 'Deuxième: this card cannot be taken' : 'Thrown pile'}"></div>
     ${pileHTML()}
+    ${G.deuxieme && G.pile.length ? `<div class="deux-badge" role="status" aria-live="polite"><b>Deuxième</b><span>the thrown card is locked</span></div>` : ''}
     ${meldslotsHTML()}
     ${counterHTML()}
+    ${G.ser9a ? '<div class="ser9a-badge" title="Ser9a stealing mode"><b>Ser9a</b><span>stealing mode</span></div>' : ''}
     <div class="zone hand" data-zone="hand"></div>
     ${handHTML()}
-    <div class="deck-stack ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
+    <div class="deck-stack ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${G.ser9a ? 'Ser9a: drag el carta at any time to steal the top card' : stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
     ${scoresHTML()}
     ${chatHTML()}
+    ${!online.room && G.ser9a ? ser9aChatHTML() : ''}
     ${online.spectator ? `<div class="watchbar">Watching table ${escapeHTML(online.room?.code || '')} · <button class="watch-leave" data-action="online-leave">Leave</button></div>` : ''}
     ${G.phase === 'frich' && G.frich && !online.spectator ? frichHTML() : ''}
     ${G.jokerPlan ? jokerHTML() : ''}
@@ -2273,15 +2668,23 @@ function gameHTML() {
 const HELP_ROWS = [
   [
     'The deal',
-    'El Jarey takes three cards, then deals two at a time: fifteen for El Jarey, fourteen for everyone else. El Jarey throws first, then el carta comes into play. On round one the table votes frich: all four yes cancels the deal, one no plays on.',
+    'El Jarey takes three cards, then deals two at a time: fifteen for El Jarey, fourteen for everyone else. El Jarey throws first, then el carta comes into play. Every round the table votes frich: all four yes cancels the deal, one no plays on. The frich vote can be turned off in Settings.',
   ],
   [
     'Opening (Man3a)',
-    'Lay runs and sets worth at least 71, with a pure run — no Joker — among them. Every new Man3a must beat the last one laid by a single point, and you keep at least one card in hand. Drop the cards on one of the five slots in front of you. If the latest thrown card lets you open Man3a right away, take it from the pile instead of drawing.',
+    'Lay runs and sets worth at least the Man3a score — 71 by default, set in Settings — with a pure run — no Joker — among them. Every new Man3a must beat the last one laid by a single point, and you keep at least one card in hand. Drop the cards on one of the five slots in front of you. If the latest thrown card lets you open Man3a right away, take it from the pile instead of drawing.',
+  ],
+  [
+    'Draw to 15 first',
+    'You can only throw, lay melds or close with Farcha when your hand holds 15 cards. With 14 cards, draw from el carta (or take the latest thrown card when it lets you open or close) before you play. El Jarey throws first without drawing.',
+  ],
+  [
+    'Melds and Jokers',
+    'A meld is a run of the same suit or a set of the same rank. One Joker per meld at most: two Jokers in one meld do not count. A meld has only one reading, so it can only be extended in its right place. On 5-6-Joker (the Joker is 7): 4 goes before 5, 7 takes the Joker’s seat, 8 goes after the Joker. No card goes after a high Ace: on J-Q-K-A nothing can be added, and no Joker goes after the Ace.',
   ],
   [
     'Farcha',
-    'Farcha closes the round and needs no Man3a first. When your hand can close, lay your melds on your slots — a single dragged card lays the rest of the plan, or lay complete melds one at a time — then throw the closing card. Leftover Jokers pay your rivals: +100 to one player, or +50 each if they go to the centre. Before drawing, you may take the latest thrown card instead if it completes your Farcha.',
+    'Farcha closes the round and needs no Man3a first. With 15 cards in hand, when your hand can close, lay your melds on your slots — a single dragged card lays the rest of the plan, or lay complete melds one at a time — then throw the closing card. Leftover Jokers pay your rivals: +100 to one player, or +50 each if they go to the centre. Before drawing, you may take the latest thrown card instead if it completes your Farcha.',
   ],
   [
     'The centre',
@@ -2301,7 +2704,11 @@ const HELP_ROWS = [
   ],
   [
     'At the table',
-    'Drag el carta into your hand; when it runs out, drag it to shuffle the thrown pile. Tap cards to select several, drag to reorder them even while another seat plays, and drag a run or set onto a slot to lay it. Throw by dragging a card to the centre pile or near the deck. In online rooms the chat sits under the scores. If 45 seconds run out, the table draws for you if needed and throws a random normal card. Esc or Menu pauses; fullscreen and the café radio sit in the corner.',
+    'Drag el carta into your hand; when it runs out, drag it to shuffle the thrown pile. Tap cards to select several, drag to reorder them even while another seat plays, and drag a run or set onto a slot to lay it. Throw by dragging a card to the centre pile or near the deck. In online rooms the chat sits under the scores. When the clock runs out (45 s by default, set in Settings), the table draws for you if needed and throws a random normal card. Esc or Menu pauses; fullscreen and the café radio sit in the corner.',
+  ],
+  [
+    'Ser9a mode (local play)',
+    'Turn Ser9a on in Settings for a stealing table with the three bots. Drag el carta or tap the thrown pile at any time to steal, even out of turn: your hand goes 14 → 15 or 15 → 16 and the other hand goes down. Tap ✋ on a neighbour’s name plate, or drop a card on it, to take from or give to the player on your right or left. After a steal from el carta you may throw at any time until you do. Deuxième is announced on the table when a thrown card is locked. Whisper with /Name: /Sinek 7♥ asks if he has it (he answers honestly), /Sinek give 7♥ gives the card. Ser9a is local only; online tables keep the normal rules.',
   ],
 ];
 
@@ -2321,6 +2728,7 @@ function menuHomeHTML() {
       <button class="m-btn brass" data-action="online-create">Open an online table</button>
       <button class="m-btn online" data-action="online-join">Join with a room code</button>
       <button class="m-btn ghost" data-action="menu-target">Play locally vs 3 bots</button>
+      <button class="m-btn ghost" data-action="menu-settings">Settings</button>
       <button class="m-btn ghost" data-action="menu-help">How to play</button>
       <button class="m-btn ghost" data-action="audio-panel" aria-haspopup="dialog" aria-expanded="${audioOpen}">${MUSIC_ICON}<span>Music &amp; sound${!mSnap.musicOn && !mSnap.ambienceOn ? ' · off' : ''}</span></button>
       <div class="door-mini">
@@ -2349,6 +2757,41 @@ function menuHelpHTML() {
     <button class="door-back" data-action="menu-home">Back</button>
     <h2 id="menu-title">How to play.</h2>
     ${helpListHTML()}`;
+}
+
+// Local table settings: thinking time, opening Man3a, frich vote, Ser9a mode.
+function settingsHTML() {
+  const fill = (v, min, max) => `${(((v - min) / (max - min)) * 100).toFixed(1)}%`;
+  const think = SETTINGS.thinkSeconds;
+  const need = SETTINGS.man3a;
+  const toggle = (key, label, hint, on) => `<label class="set-toggle">
+      <input type="checkbox" data-setting="${key}" ${on ? 'checked' : ''}>
+      <span class="set-switch" aria-hidden="true"><i></i></span>
+      <span class="set-toggle-txt"><b>${label}</b><em>${hint}</em></span>
+    </label>`;
+  return `<div class="settings">
+    <div class="set-row">
+      <div class="set-head"><span>Thinking time</span><b id="set-think-val">${think}s</b></div>
+      <input class="set-slider" type="range" min="10" max="120" step="5" value="${think}" data-setting="thinkSeconds" style="--fill:${fill(think, 10, 120)}" aria-label="Thinking time for each player in seconds">
+      <p class="set-hint">Seconds on the clock for every player’s turn. 45 s is the house clock.</p>
+    </div>
+    <div class="set-row">
+      <div class="set-head"><span>Man3a opening score</span><b id="set-man3a-val">${need}</b></div>
+      <input class="set-slider" type="range" min="30" max="150" step="1" value="${need}" data-setting="man3a" style="--fill:${fill(need, 30, 150)}" aria-label="Man3a opening score">
+      <p class="set-hint">Score needed for the first Man3a. Every next Man3a is that value + 1. Drag the slider or scroll it with the mouse wheel.</p>
+    </div>
+    ${toggle('frichEveryRound', 'Frich vote every round', 'All four “yes” cancels the deal in every round, not only round 1.', SETTINGS.frichEveryRound)}
+    ${toggle('ser9a', 'Ser9a stealing mode', 'Cheat table: steal from el carta, the thrown pile or a neighbour, throw out of turn after a deck steal, and whisper to your neighbours with /Name.', SETTINGS.ser9a)}
+    <p class="set-note">Changes apply to the next local match (you against Sinek, Am Salah and Khalti Zohra). Online tables keep the server rules.</p>
+  </div>`;
+}
+
+function menuSettingsHTML() {
+  return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
+    <button class="door-back" data-action="menu-home">Back</button>
+    <h2 id="menu-title">Settings.</h2>
+    <p class="door-lede">Shape the table: the clock, the opening Man3a, the frich vote and the Ser9a stealing mode.</p>
+    ${settingsHTML()}`;
 }
 
 function menuShell(panelHTML) {
@@ -2381,7 +2824,14 @@ function menuShell(panelHTML) {
 }
 
 function menuHTML() {
-  const view = menuView === 'target' ? menuTargetHTML() : menuView === 'help' ? menuHelpHTML() : menuHomeHTML();
+  const view =
+    menuView === 'target'
+      ? menuTargetHTML()
+      : menuView === 'help'
+        ? menuHelpHTML()
+        : menuView === 'settings'
+          ? menuSettingsHTML()
+          : menuHomeHTML();
   return menuShell(view);
 }
 
@@ -2494,6 +2944,17 @@ function pauseHTML() {
       </div>
     </div>`;
   }
+  if (pauseSettings) {
+    return `<div class="pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+      <div class="pause-card is-settings">
+        <svg class="pause-star" aria-hidden="true"><use href="#star8"/></svg>
+        <p class="pause-kicker">Table settings</p>
+        <h2 id="pause-title">Settings</h2>
+        ${settingsHTML()}
+        <button class="btn primary" data-action="pause-back">Back to pause</button>
+      </div>
+    </div>`;
+  }
   return `<div class="pause" role="dialog" aria-modal="true" aria-labelledby="pause-title">
     <div class="pause-card">
       <svg class="pause-star" aria-hidden="true"><use href="#star8"/></svg>
@@ -2502,6 +2963,7 @@ function pauseHTML() {
       <p class="pause-lede">${onlineMode() ? 'The online table clock keeps running while this menu is open. Jump back in whenever you are ready.' : 'The clock is stopped. Sinek, Am Salah and Khalti Zohra will wait.'}</p>
       <div class="pause-actions">
         <button class="btn primary" data-action="resume">Resume</button>
+        <button class="btn" data-action="pause-settings">Settings</button>
         <button class="btn" data-action="pause-help">How to play</button>
         <button class="btn" data-action="audio-panel" aria-haspopup="dialog" aria-expanded="${audioOpen}">${MUSIC_ICON}<span>Music &amp; sound</span></button>
         <button class="btn" data-action="sound" aria-pressed="${sound.enabled}">${sound.enabled ? SOUND_ON : SOUND_OFF}<span>Sound: ${sound.enabled ? 'on' : 'off'}</span></button>
@@ -2647,6 +3109,7 @@ function pauseGame() {
   if (!G || paused || G.showResult || G.jokerPlan) return;
   paused = true;
   pauseHelp = false;
+  pauseSettings = false;
   if (!onlineMode()) {
     pauseRemainMs = Math.max(0, G.deadline - Date.now());
     holdLater();
@@ -2660,6 +3123,7 @@ function resumeGame() {
   if (!G || !paused) return;
   paused = false;
   pauseHelp = false;
+  pauseSettings = false;
   if (!onlineMode()) {
     G.deadline = Date.now() + pauseRemainMs;
     resumeLater();
@@ -2681,6 +3145,8 @@ function goMenu() {
   cancelAllLater();
   paused = false;
   pauseHelp = false;
+  pauseSettings = false;
+  ser9aBotTimer = null;
   pauseRemainMs = 0;
   audioOpen = false;
   audioResumeOnClose = false;
@@ -2922,6 +3388,8 @@ function leaveOnline(removeToken = true) {
   cancelAllLater();
   paused = false;
   pauseHelp = false;
+  pauseSettings = false;
+  ser9aBotTimer = null;
   pauseRemainMs = 0;
   audioOpen = false;
   audioResumeOnClose = false;
@@ -3638,6 +4106,17 @@ document.addEventListener('click', (e) => {
     takeLatestCard();
     return;
   }
+  if (a === 'ser9a-steal') {
+    sound.click();
+    ser9aStealFrom(+el.dataset.seat);
+    return;
+  }
+  if (a === 'ser9a-chat-right' || a === 'ser9a-chat-left') {
+    sound.click();
+    ser9aTarget = a === 'ser9a-chat-right' ? 1 : 3;
+    render();
+    return;
+  }
   if (a === 'score-prev') {
     if (!scoreHistory.length) return;
     sound.click();
@@ -3676,6 +4155,13 @@ document.addEventListener('click', (e) => {
     render();
     return;
   }
+  if (a === 'menu-settings') {
+    sound.click();
+    menuView = 'settings';
+    focusAfterRenderSelector = '.door-back';
+    render();
+    return;
+  }
   if (a === 'menu-home') {
     sound.click();
     menuView = 'home';
@@ -3707,13 +4193,22 @@ document.addEventListener('click', (e) => {
   if (a === 'resume') return resumeGame();
   if (a === 'pause-help') {
     pauseHelp = true;
+    pauseSettings = false;
+    focusAfterRenderSelector = '.pause-card [data-action="pause-back"]';
+    render();
+    return;
+  }
+  if (a === 'pause-settings') {
+    pauseSettings = true;
+    pauseHelp = false;
     focusAfterRenderSelector = '.pause-card [data-action="pause-back"]';
     render();
     return;
   }
   if (a === 'pause-back') {
     pauseHelp = false;
-    focusAfterRenderSelector = '.pause-card [data-action="pause-help"]';
+    pauseSettings = false;
+    focusAfterRenderSelector = '.pause-card [data-action="resume"]';
     render();
     return;
   }
@@ -3731,7 +4226,12 @@ document.addEventListener('submit', (e) => {
   if (!form) return;
   e.preventDefault();
   const input = form.querySelector('#chat-input');
-  sendChat(input ? input.value : '');
+  const text = input ? input.value : '';
+  if (form.closest('.ser9a-chat')) {
+    sendSer9aChat(text);
+    return;
+  }
+  sendChat(text);
 });
 
 // ---------- Keyboard: Esc toggles pause, Tab stays inside the pause dialog ----------
@@ -3760,9 +4260,10 @@ window.addEventListener('keydown', (e) => {
       if (!paused) {
         e.preventDefault();
         pauseGame();
-      } else if (pauseHelp) {
+      } else if (pauseHelp || pauseSettings) {
         pauseHelp = false;
-        focusAfterRenderSelector = '.pause-card [data-action="pause-help"]';
+        pauseSettings = false;
+        focusAfterRenderSelector = '.pause-card [data-action="resume"]';
         render();
       } else {
         resumeGame();
@@ -3794,8 +4295,30 @@ window.addEventListener('keydown', (e) => {
   }
 });
 
-// Audio sliders update the shared table levels without re-rendering.
+// Audio sliders update the shared table levels without re-rendering. Local
+// settings sliders update live (value label, filled track) and are saved.
+function syncSettingUI(inp) {
+  const key = inp.dataset.setting;
+  const val = clampInt(inp.value, Number(inp.min), Number(inp.max), DEFAULT_SETTINGS[key]);
+  SETTINGS[key] = val;
+  const span = inp.max - Number(inp.min);
+  inp.style.setProperty('--fill', `${(((val - Number(inp.min)) / span) * 100).toFixed(1)}%`);
+  const out = document.getElementById(key === 'thinkSeconds' ? 'set-think-val' : 'set-man3a-val');
+  if (out) out.textContent = key === 'thinkSeconds' ? `${val}s` : String(val);
+  saveSettings();
+}
+
 document.addEventListener('input', (e) => {
+  const set = e.target.closest ? e.target.closest('[data-setting]') : null;
+  if (set) {
+    if (set.type === 'checkbox') {
+      SETTINGS[set.dataset.setting] = set.checked;
+      saveSettings();
+    } else {
+      syncSettingUI(set);
+    }
+    return;
+  }
   const inp = e.target.closest('[data-audio-vol]');
   if (!inp) return;
   const val = Number(inp.value);
@@ -3803,6 +4326,24 @@ document.addEventListener('input', (e) => {
   else music.setAmbienceVolume(val);
   syncAudioUI();
 });
+
+// Mouse wheel over a settings slider changes it by one step (scrollable slider).
+document.addEventListener(
+  'wheel',
+  (e) => {
+    const inp = e.target.closest ? e.target.closest('input.set-slider[data-setting]') : null;
+    if (!inp) return;
+    e.preventDefault();
+    const step = Number(inp.step) || 1;
+    const dir = e.deltaY < 0 ? 1 : -1;
+    const next = clampInt(Number(inp.value) + dir * step, Number(inp.min), Number(inp.max), Number(inp.value));
+    if (next !== Number(inp.value)) {
+      inp.value = String(next);
+      syncSettingUI(inp);
+    }
+  },
+  { passive: false }
+);
 
 // Browsers only allow audible playback after a real gesture; unlock both the
 // synthesized cues and the YouTube players from the first tap or keypress.

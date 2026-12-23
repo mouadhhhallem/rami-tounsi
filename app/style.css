@@ -1103,3 +1103,208 @@ body.portrait .rotate{display:flex}
     transition:none!important;
   }
 }
+/* ======================================================================
+   Polish pass: top timer capsule, bot melds in front of their seats,
+   Deuxième badge, Ser9a stealing UI, settings panel.
+   ====================================================================== */
+
+/* ---------- top opponent (Am Salah): timer, name plate, melds stacked ---------- */
+
+.chip.seat2{top:72px}
+.reactbar{top:84px}
+
+/* ---------- top timer capsule ---------- */
+
+.timer{
+  left:50%;top:10px;width:auto;min-width:204px;height:56px;padding:6px 16px 6px 8px;
+  border-radius:999px;border:1.5px solid rgba(240,201,120,.72);
+  background:linear-gradient(180deg,rgba(24,62,47,.94) 0%,rgba(7,27,21,.96) 100%);
+  box-shadow:0 12px 26px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.16),inset 0 0 0 3px rgba(0,0,0,.18);
+  display:flex;align-items:center;justify-content:flex-start;gap:9px;
+  -webkit-backdrop-filter:blur(8px);backdrop-filter:blur(8px);
+  transform:translateX(-50%);
+}
+.timer-ringwrap{position:relative;display:block;width:44px;height:44px;flex:none}
+.timer svg{position:static;width:44px;height:44px;transform:rotate(-90deg);display:block}
+.timer-ring-bg{stroke-width:7}
+.timer-ring{stroke-width:7;transition:stroke-dashoffset .2s linear,stroke .2s ease}
+.timer-core{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-width:0;line-height:1}
+.timer-who{
+  font-family:"Alexandria",sans-serif;font-size:9px;font-weight:700;letter-spacing:.09em;
+  text-transform:uppercase;color:#f0d79a;white-space:nowrap;line-height:1.2;
+}
+.timer-num{
+  position:static;display:flex;align-items:baseline;gap:1px;padding:0;
+  font-family:"Lalezar",sans-serif;font-size:29px;line-height:.95;color:#fbf3e2;
+  text-shadow:0 2px 5px rgba(0,0,0,.7);
+}
+.timer-num small{font-family:"Alexandria",sans-serif;font-size:10.5px;font-weight:600;color:var(--brass-soft);margin-left:1px}
+.timer-foot{
+  margin-left:auto;padding-left:8px;font-family:"Alexandria",sans-serif;font-size:9px;
+  font-weight:600;letter-spacing:.04em;color:rgba(243,238,227,.55);white-space:nowrap;
+}
+.timer.mine{
+  border-color:#f8e0a4;
+  box-shadow:0 0 0 3px rgba(240,201,120,.2),0 12px 28px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.2);
+}
+.timer.mine .timer-who{color:#fff0c8}
+.timer.hurry{border-color:#e0654f}
+.timer.hurry .timer-who{color:#ffd0c6}
+.timer.paused .timer-who{color:#cfe6fb}
+
+/* ---------- melds in front of each seat ---------- */
+
+.meldzone.owner2{left:calc(var(--fw) / 2 - 330px);top:130px;width:660px;height:190px}
+.meldzone.owner2 .meld-list{top:0;justify-content:center;align-content:flex-start;gap:10px 10px}
+.meldzone.seat-left,.meldzone.seat-right{top:calc(var(--fh) / 2 - 270px);width:252px;height:210px}
+.meldzone.seat-left{left:14px}
+.meldzone.seat-right{left:calc(var(--fw) - 266px)}
+.meldzone.seat-left .meld-list,.meldzone.seat-right .meld-list{top:0;justify-content:center;align-content:flex-start;gap:8px 8px}
+
+/* ---------- Man3a counter: brighter glass ---------- */
+
+.counter{
+  background:linear-gradient(180deg,rgba(27,66,50,.92) 0%,rgba(6,22,17,.95) 100%);
+  box-shadow:0 10px 22px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.14),0 0 0 1px rgba(0,0,0,.22);
+}
+
+/* ---------- Deuxième badge by the thrown pile ---------- */
+
+.deux-badge{
+  position:absolute;left:calc(var(--fw) / 2 + 122px);top:calc(var(--fh) / 2 - 86px);z-index:19;
+  display:flex;flex-direction:column;gap:2px;padding:6px 12px 7px 13px;
+  border-radius:12px 12px 12px 4px;pointer-events:none;
+  background:linear-gradient(180deg,#f7c76e 0%,#d79a2c 100%);color:#2a1606;
+  box-shadow:0 10px 20px rgba(0,0,0,.5),0 0 0 1px rgba(255,244,214,.7),0 0 22px rgba(240,201,120,.35);
+  transform:rotate(-2.5deg);
+  animation:deux-pop .22s var(--ease) both;
+}
+.deux-badge b{font-family:"Lalezar",sans-serif;font-weight:400;font-size:24px;line-height:1;letter-spacing:.02em;padding-top:2px}
+.deux-badge span{
+  font-family:"Alexandria",sans-serif;font-size:8px;font-weight:700;letter-spacing:.07em;
+  text-transform:uppercase;opacity:.72;line-height:1.2;
+}
+@keyframes deux-pop{from{opacity:0;transform:rotate(-2.5deg) scale(.82)}to{opacity:1;transform:rotate(-2.5deg) scale(1)}}
+
+/* ---------- Ser9a mode badge, steal buttons, private neighbour chat ---------- */
+
+.ser9a-badge{
+  position:absolute;left:14px;top:126px;z-index:31;display:flex;flex-direction:column;gap:1px;
+  padding:5px 11px 6px 12px;border-radius:12px 12px 12px 4px;pointer-events:none;
+  background:linear-gradient(180deg,rgba(150,44,34,.92),rgba(72,17,12,.95));
+  border:1px solid rgba(255,206,170,.55);
+  box-shadow:0 8px 18px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.14);
+  transform:rotate(-1.5deg);
+}
+.ser9a-badge b{font-family:"Lalezar",sans-serif;font-weight:400;font-size:21px;line-height:1;color:#ffe9d2;letter-spacing:.03em}
+.ser9a-badge span{
+  font-family:"Alexandria",sans-serif;font-size:7.5px;font-weight:700;letter-spacing:.08em;
+  text-transform:uppercase;color:rgba(255,226,200,.72);line-height:1.2;
+}
+.steal-btn{
+  position:absolute;right:-12px;top:-12px;width:32px;height:32px;padding:0;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;font-size:15px;line-height:1;
+  background:linear-gradient(180deg,#f2cb78,#d7a23f);color:#2a1606;
+  border:1.5px solid #f8e0a4;z-index:36;
+  box-shadow:0 5px 12px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.5);
+  transition:transform .14s var(--ease),box-shadow .14s ease;
+}
+.steal-btn:hover{transform:scale(1.08)}
+.steal-btn:active{transform:scale(.94)}
+
+.chat.ser9a-chat{
+  left:10px;top:calc(var(--fh) - 338px);width:236px;height:158px;padding:6px;gap:4px;
+  border-color:rgba(240,201,120,.42);
+  background:linear-gradient(180deg,rgba(46,28,22,.84) 0%,rgba(14,8,6,.9) 100%);
+}
+.ser9a-tabs{display:flex;gap:4px;flex:none}
+.ser9a-tab{
+  flex:1;min-width:0;padding:4px 6px 3px;border-radius:8px 8px 8px 3px;
+  border:1px solid rgba(240,201,120,.28);background:rgba(0,0,0,.28);
+  color:rgba(243,238,227,.72);font-family:"Alexandria",sans-serif;font-size:9px;font-weight:600;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.3;
+  transition:background-color .15s ease,color .15s ease,border-color .15s ease;
+}
+.ser9a-tab.is-on{background:linear-gradient(180deg,#f2cb78,#d7a23f);color:#1a2530;border-color:#f8e0a4}
+.ser9a-chat .chat-line span{opacity:.94}
+.ser9a-chat .chat-line.mine span{color:#ffe6b0}
+
+/* 0.001 s steal flight: one nearly invisible 1 ms pass, tinted per source. */
+.fast-steal{pointer-events:none}
+.fast-deck{filter:drop-shadow(0 0 7px rgba(120,190,255,.9))}
+.fast-pile{filter:drop-shadow(0 0 7px rgba(255,150,120,.9))}
+.fast-neighbor{filter:drop-shadow(0 0 7px rgba(255,214,120,.9))}
+.fast-give{filter:drop-shadow(0 0 7px rgba(140,230,170,.9))}
+
+/* ---------- settings panel (menu + pause) ---------- */
+
+.settings{display:flex;flex-direction:column;gap:11px;width:min(430px,100%);margin-top:16px;text-align:left}
+.set-row{
+  display:flex;flex-direction:column;gap:5px;padding:10px 14px 11px;
+  border-radius:16px 16px 16px 6px;background:rgba(7,27,44,.34);
+  border:1px solid rgba(240,201,120,.32);
+}
+.set-head{
+  display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+  font-family:"Alexandria",sans-serif;font-size:12px;font-weight:700;letter-spacing:.02em;color:#fbf3e2;
+}
+.set-head b{font-family:"Lalezar",sans-serif;font-weight:400;font-size:27px;line-height:1;color:var(--brass-soft)}
+.set-slider{
+  -webkit-appearance:none;appearance:none;width:100%;height:24px;padding:0;
+  background:transparent;cursor:pointer;touch-action:pan-y;
+}
+.set-slider::-webkit-slider-runnable-track{
+  height:8px;border-radius:999px;
+  background:linear-gradient(90deg,#f2cb78 0%,#d7a23f var(--fill,50%),rgba(243,238,227,.18) var(--fill,50%));
+}
+.set-slider::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;width:24px;height:24px;margin-top:-8px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#fff6df,#e0ac4c);border:2px solid #8c5a16;
+  box-shadow:0 3px 8px rgba(0,0,0,.55);
+}
+.set-slider::-moz-range-track{height:8px;border-radius:999px;background:rgba(243,238,227,.18)}
+.set-slider::-moz-range-progress{height:8px;border-radius:999px;background:linear-gradient(90deg,#f2cb78,#d7a23f)}
+.set-slider::-moz-range-thumb{
+  width:22px;height:22px;border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#fff6df,#e0ac4c);border:2px solid #8c5a16;
+  box-shadow:0 3px 8px rgba(0,0,0,.55);
+}
+.set-slider:focus-visible{outline:none}
+.set-slider:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px rgba(240,201,120,.65),0 3px 8px rgba(0,0,0,.55)}
+.set-hint{font-family:"Alexandria",sans-serif;font-size:10px;line-height:1.5;color:rgba(243,238,227,.64)}
+.set-toggle{
+  position:relative;display:flex;align-items:flex-start;gap:11px;padding:10px 14px;
+  border-radius:16px 16px 16px 6px;background:rgba(7,27,44,.34);
+  border:1px solid rgba(240,201,120,.24);cursor:pointer;
+  transition:border-color .15s ease,background-color .15s ease;
+}
+.set-toggle:hover{border-color:rgba(240,201,120,.5)}
+.set-toggle input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.set-switch{
+  position:relative;width:42px;height:24px;border-radius:999px;flex:none;margin-top:1px;
+  background:rgba(0,0,0,.4);border:1px solid rgba(240,201,120,.42);
+  transition:background-color .18s ease,border-color .18s ease;
+}
+.set-switch i{
+  position:absolute;left:3px;top:2px;width:18px;height:18px;border-radius:50%;background:#cdbf9a;
+  transition:transform .18s var(--ease),background-color .18s ease;
+}
+.set-toggle input:checked + .set-switch{background:linear-gradient(180deg,#f2cb78,#d7a23f);border-color:#f8e0a4}
+.set-toggle input:checked + .set-switch i{transform:translateX(19px);background:#1a2530}
+.set-toggle input:focus-visible + .set-switch{outline:3px solid var(--brass-soft);outline-offset:3px}
+.set-toggle-txt{display:flex;flex-direction:column;gap:3px;min-width:0}
+.set-toggle-txt b{font-family:"Alexandria",sans-serif;font-size:12px;font-weight:700;color:#fbf3e2;letter-spacing:.01em}
+.set-toggle-txt em{font-style:normal;font-family:"Alexandria",sans-serif;font-size:10px;line-height:1.5;color:rgba(243,238,227,.64)}
+.set-note{font-family:"Alexandria",sans-serif;font-size:10px;line-height:1.5;color:rgba(243,238,227,.56);text-align:center}
+
+.pause-card.is-settings{width:620px;padding-top:24px;padding-bottom:22px}
+.pause-card.is-settings .settings{margin:14px auto 0;width:min(480px,100%)}
+.pause-card.is-settings .btn{margin-top:14px;min-width:210px}
+.door-panel .settings{margin-top:14px}
+
+/* ---------- reduced motion ---------- */
+
+@media (prefers-reduced-motion: reduce){
+  .timer.hurry,.deux-badge,.meld.meld-new,.meld.meld-new .card3d,.handcard.draw-in{animation:none}
+  .set-switch i,.steal-btn,.ser9a-tab{transition:none}
+}

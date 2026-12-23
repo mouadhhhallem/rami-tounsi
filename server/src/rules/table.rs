@@ -251,7 +251,7 @@ fn bot_add_cards(s: &mut GameState, seat: usize) -> usize {
             for m in s.melds.iter_mut() {
                 let mut test = m.cards.clone();
                 test.push(c.clone());
-                if score_meld(&test) > 0 {
+                if can_extend_meld(&m.cards, &c) {
                     m.cards = order_meld_cards(&test);
                     s.hands[seat].retain(|x| x.id != c.id);
                     added += 1;
@@ -271,14 +271,8 @@ fn begin_turn(s: &mut GameState) {
     if s.phase != "play" || s.over {
         return;
     }
-    if !s.jarey_first {
-        let p = s.turn;
-        if s.hands[p].len() == HAND_SIZE_OTHER {
-            if let Some(f) = find_farcha(&s.hands[p], false) {
-                s.farcha_option = Some(FarchaOption::from_farcha(p, f, false, false));
-            }
-        }
-    }
+    // No 14-card Farcha offer here: Farcha is offered on the 15-card hand
+    // after the draw or the take, same as the JS table adapter.
 }
 
 fn close_round(s: &mut GameState, winner: usize) {
@@ -387,7 +381,7 @@ pub fn finish_dealing(state: &GameState) -> EResult<GameState> {
     }
     let mut s = state.clone();
     s.deal = None;
-    if s.round == 1 && !s.frich_cancelled {
+    if !s.frich_cancelled {
         s.phase = "frich".to_string();
         s.frich = true;
         return Ok(s);
@@ -720,9 +714,10 @@ pub fn add_to_meld(state: &GameState, seat: usize, meld_index: usize, card_ids: 
             rejected.push(card);
             continue;
         }
-        let mut test = s.melds[meld_index].cards.clone();
+        let base = s.melds[meld_index].cards.clone();
+        let mut test = base.clone();
         test.push(card.clone());
-        if score_meld(&test) <= 0 {
+        if !can_extend_meld(&base, &card) {
             rejected.push(card);
             continue;
         }
@@ -987,7 +982,7 @@ pub fn bot_discard(state: &GameState, seat: usize) -> EResult<BotDiscardOut> {
             for m in s.melds.iter_mut() {
                 let mut test = m.cards.clone();
                 test.push(c.clone());
-                if score_meld(&test) > 0 {
+                if can_extend_meld(&m.cards, &c) {
                     m.cards = order_meld_cards(&test);
                     s.hands[seat].retain(|x| x.id != c.id);
                     placed = true;

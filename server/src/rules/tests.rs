@@ -117,10 +117,12 @@ fn melds_sets_runs_jokers_and_pure_trise() {
     assert_eq!(score_meld(&[c(1, 10), c(1, 11), c(1, 12)]), 30);
     assert_eq!(score_meld(&[c(2, 11), c(2, 12), c(2, 13), c(2, 1)]), 40);
     assert_eq!(score_meld(&[c(0, 10), c(0, 11), c(0, 12), c(0, 13), c(0, 1)]), 50);
-    // Jokers fill gaps, never two adjacent.
+    // Jokers fill gaps, never two adjacent. One Joker per meld at most: two
+    // Jokers in one meld do not count.
     assert_eq!(score_meld(&[c(0, 5), c(0, 7), joker(900)]), 18);
-    assert_eq!(score_meld(&[c(0, 5), c(0, 6), joker(901), joker(902)]), 22);
+    assert_eq!(score_meld(&[c(0, 5), c(0, 6), joker(901), joker(902)]), 0);
     assert_eq!(score_meld(&[c(0, 5), joker(901), joker(902), c(0, 8)]), 0);
+    assert_eq!(score_meld(&[c(0, 5), c(0, 6), c(0, 7), joker(901)]), 26);
     assert!(is_pure_trise(&[c(0, 5), c(0, 6), c(0, 7)]));
     assert!(!is_pure_trise(&[c(0, 5), c(0, 6), joker(900)]));
 }
@@ -679,20 +681,26 @@ fn farcha_lays_partially_and_enforces_closing_constraints() {
     s0.hands[3] = vec![c(2, 2), c(2, 4)];
     s0.turn = 3;
     s0.drawn = true;
-    s0.stock = vec![c(3, 13)];
+    // The missing J♠ makes 14 meld cards plus the K♦ closing card on the draw.
+    s0.stock = vec![c(3, 11)];
     let s1 = throw_card(&s0, 3, c(2, 2).id).unwrap().state;
     assert_eq!(s1.turn, 0);
-    let opt = s1.farcha_option.clone().expect("Farcha is detected at the start of the turn");
+    // A 14-card hand gets no Farcha offer: draw to 15 first.
+    assert!(s1.farcha_option.is_none());
+    assert_eq!(throw_card(&s1, 0, c(0, 4).id).unwrap_err().code, "must_draw");
+    let mut r = rng();
+    let d = draw(&s1, 0, &mut r).unwrap();
+    let s1 = d.state;
+    let opt = s1.farcha_option.clone().expect("drawing the 14th meld card offers Farcha");
     assert_eq!(opt.seat, 0);
     assert_eq!(opt.closing_card.id, c(1, 13).id);
-    assert_eq!(throw_card(&s1, 0, c(0, 4).id).unwrap_err().code, "must_draw");
 
     let first = stage_meld(&s1, 0, &[c(2, 5).id, c(2, 6).id, c(2, 7).id]).unwrap();
     assert_eq!(first.action, "farcha");
     assert!(!first.complete);
     assert_eq!(first.laid_value, 18);
     assert_eq!(first.state.melds.len(), 1);
-    assert_eq!(first.state.hands[0].len(), 11);
+    assert_eq!(first.state.hands[0].len(), 12);
     assert_eq!(first.state.farcha_option.as_ref().unwrap().groups.len(), 3);
     assert!(first.state.farcha_laid);
     assert!(first.state.opened[0]);
