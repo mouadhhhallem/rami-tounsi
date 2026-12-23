@@ -17,6 +17,7 @@ pub const JOKER_CENTRE_BONUS: i32 = 50;
 pub const MIN_MELD: usize = 3;
 pub const MAX_SET: usize = 4;
 pub const MAX_RUN: usize = 13;
+pub const CENTER_PLACEMENT_PENALTY: i32 = 50;
 pub const NEG: i32 = -1_000_000_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -218,11 +219,118 @@ pub fn has_pure_trise(groups: &[Vec<Card>]) -> bool {
     groups.iter().any(|g| is_pure_trise(g))
 }
 
+// Display order for a laid meld:
+// - sets are grouped by suit, Jokers after the natural cards;
+// - runs are ordered in their real sequence. The Joker sits exactly in the
+//   missing rank (never after the Ace or at the end of the run), and the Ace
+//   is only ever first (A-2-3) or last (10-J-Q-K-A).
+pub fn order_meld_cards(cards: &[Card]) -> Vec<Card> {
+    if cards.is_empty() {
+        return Vec::new();
+    }
+    let naturals: Vec<&Card> = cards.iter().filter(|c| !c.is_joker()).collect();
+    let jokers: Vec<&Card> = cards.iter().filter(|c| c.is_joker()).collect();
+    if naturals.is_empty() {
+        return cards.to_vec();
+    }
+    if naturals.iter().all(|c| c.rank() == naturals[0].rank()) {
+        let mut sorted = naturals.clone();
+        sorted.sort_by_key(|c| c.suit());
+        let mut out: Vec<Card> = sorted.into_iter().cloned().collect();
+        out.extend(jokers.into_iter().cloned());
+        return out;
+    }
+    let l = cards.len() as i32;
+    let mut best: Option<(i32, bool, i32)> = None;
+    for ace_high in [false, true] {
+        let vals: Vec<i32> = naturals
+            .iter()
+            .map(|c| if ace_high && c.rank() == 1 { 14 } else { c.rank() as i32 })
+            .collect();
+        let present: HashSet<i32> = vals.iter().copied().collect();
+        if present.len() != vals.len() {
+            continue;
+        }
+        let lo = *vals.iter().min().unwrap();
+        let top = *vals.iter().max().unwrap();
+        let max_rank = if ace_high { 14 } else { 13 };
+        let min_start = if ace_high { 2 } else { 1 };
+        let s_min = std::cmp::max(min_start, top - l + 1);
+        let s_max = std::cmp::min(lo, max_rank - l + 1);
+        for start in s_min..=s_max {
+            let mut missing = 0usize;
+            let mut previous_missing = false;
+            let mut adjacent = false;
+            let mut total = 0i32;
+            for p in start..start + l {
+                let is_missing = !present.contains(&p);
+                if is_missing {
+                    missing += 1;
+                    if previous_missing {
+                        adjacent = true;
+                    }
+                }
+                previous_missing = is_missing;
+                total += run_points(p as u8);
+            }
+            if missing != jokers.len() || adjacent {
+                continue;
+            }
+            let replace = match best {
+                None => true,
+                Some((_, _, best_total)) if total > best_total => true,
+                Some((best_start, _, best_total)) if total == best_total && start < best_start => true,
+                _ => false,
+            };
+            if replace {
+                best = Some((start, ace_high, total));
+            }
+        }
+    }
+    let Some((start, ace_high, _)) = best else {
+        let fallback_high =
+            naturals.iter().any(|c| c.rank() == 1) && naturals.iter().any(|c| c.rank() >= 10);
+        let key = |c: &Card| -> i32 {
+            if c.rank() == 1 {
+                if fallback_high { 14 } else { 1 }
+            } else {
+                c.rank() as i32
+            }
+        };
+        let mut sorted = naturals.clone();
+        sorted.sort_by_key(|c| key(c));
+        let mut out: Vec<Card> = sorted.into_iter().cloned().collect();
+        out.extend(jokers.into_iter().cloned());
+        return out;
+    };
+    let mut logical: HashMap<i32, Card> = HashMap::new();
+    for c in &naturals {
+        let v = if ace_high && c.rank() == 1 { 14 } else { c.rank() as i32 };
+        logical.insert(v, (*c).clone());
+    }
+    let mut out = Vec::with_capacity(cards.len());
+    let mut ji = 0usize;
+    for p in start..start + l {
+        if let Some(c) = logical.get(&p) {
+            out.push(c.clone());
+        } else if ji < jokers.len() {
+            out.push(jokers[ji].clone());
+            ji += 1;
+        }
+    }
+    while ji < jokers.len() {
+        out.push(jokers[ji].clone());
+        ji += 1;
+    }
+    out
+}
+
 #[derive(Clone, Debug)]
 struct MeldMask {
     mask: u32,
     value: i32,
     pure: bool,
+    saved: i32,
 }
 
 fn meld_list(hand: &[Card]) -> Vec<MeldMask> {
@@ -242,7 +350,8 @@ fn meld_list(hand: &[Card]) -> Vec<MeldMask> {
         let value = score_meld(&cards);
         if value > 0 {
             let pure = is_pure_trise(&cards);
-            list.push(MeldMask { mask, value, pure });
+            let saved = kaf_points(&cards);
+            list.push(MeldMask { mask, value, pure, saved });
         }
     }
     list
@@ -414,6 +523,90 @@ pub fn joker_gifts_valid(leftover_jokers: usize, gifts: &BTreeMap<String, u32>, 
     total as usize <= leftover_jokers
 }
 
+#[derive(Clone, Debug)]
+pub struct LayOff {
+    pub remaining: Vec<Card>,
+    pub groups: Vec<Vec<Card>>,
+}
+
+type LayOffMemo = HashMap<(u32, bool), (i32, usize, Vec<u32>)>;
+
+fn lay_off_best(
+    mask: u32,
+    kept: bool,
+    list: &[MeldMask],
+    memo: &mut LayOffMemo,
+) -> (i32, usize, Vec<u32>) {
+    if mask == 0 {
+        if kept {
+            return (0, 0, Vec::new());
+        }
+        return (NEG, 0, Vec::new());
+    }
+    let key = (mask, kept);
+    if let Some(hit) = memo.get(&key) {
+        return hit.clone();
+    }
+    let low = mask & mask.wrapping_neg();
+    let mut res = lay_off_best(mask ^ low, true, list, memo);
+    for meld in list {
+        if meld.mask & low == 0 || meld.mask & mask != meld.mask {
+            continue;
+        }
+        let rest = lay_off_best(mask ^ meld.mask, kept, list, memo);
+        if rest.0 <= NEG {
+            continue;
+        }
+        let saved = rest.0 + meld.saved;
+        let count = rest.1 + 1;
+        if saved > res.0 || (saved == res.0 && count > res.1) {
+            let mut masks = Vec::with_capacity(rest.2.len() + 1);
+            masks.push(meld.mask);
+            masks.extend(rest.2.iter().copied());
+            res = (saved, count, masks);
+        }
+    }
+    memo.insert(key, res.clone());
+    res
+}
+
+pub fn lay_off_cards(hand: &[Card]) -> LayOff {
+    let n = hand.len();
+    if n <= MIN_MELD || n > 16 {
+        return LayOff { remaining: hand.to_vec(), groups: Vec::new() };
+    }
+    let list = meld_list(hand);
+    let mut memo: LayOffMemo = HashMap::new();
+    let r = lay_off_best((1u32 << n) - 1, false, &list, &mut memo);
+    if r.0 <= 0 || r.2.is_empty() {
+        return LayOff { remaining: hand.to_vec(), groups: Vec::new() };
+    }
+    let mut used = 0u32;
+    for m in &r.2 {
+        used |= *m;
+    }
+    let remaining = hand
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| (used & (1u32 << i)) == 0)
+        .map(|(_, c)| c.clone())
+        .collect();
+    let groups = r
+        .2
+        .iter()
+        .map(|m| {
+            let cards: Vec<Card> = hand
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| ((*m >> i) & 1) != 0)
+                .map(|(_, c)| c.clone())
+                .collect();
+            order_meld_cards(&cards)
+        })
+        .collect();
+    LayOff { remaining, groups }
+}
+
 pub fn settlement(
     hands: &[Vec<Card>; 4],
     opened: &[bool; 4],
@@ -427,7 +620,11 @@ pub fn settlement(
             out[i] = 0;
             continue;
         }
-        let base = if opened[i] { kaf_points(&hands[i]) } else { UNOPENED_PENALTY };
+        let base = if opened[i] {
+            kaf_points(&lay_off_cards(&hands[i]).remaining)
+        } else {
+            UNOPENED_PENALTY
+        };
         let gift = *joker_gifts.get(&i.to_string()).unwrap_or(&0);
         out[i] = base + JOKER_GIFT_BONUS * gift as i32 + JOKER_CENTRE_BONUS * centre as i32;
     }

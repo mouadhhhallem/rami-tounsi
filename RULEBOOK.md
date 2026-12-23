@@ -74,9 +74,13 @@ The code in `engine/rami-engine.js` implements the [C] rules only.
   pile are empty there is nothing to draw. [C]
 - A player who has opened (Man3a) may add cards to **any** table meld of **any** player
   who opened, as long as the player adding has opened too. **Every opened player's melds
-  are shown in front of that player** (yours in the Tapis tray, Am Salah's across the top,
-  Khalti Zohra's on the left, Sinek's on the right) so every card laid is visible and
-  reachable as a drop target. [C]
+  are shown in front of that player** so every card laid is visible and reachable as a
+  drop target. [C]
+- **The centre is for throwing only (owner, added):** a card or group dropped in the
+  middle of the table as a placement is refused and returned to the hand, and the seat
+  takes an immediate **+50** score penalty. Each attempt costs another +50 (repeatable),
+  the turn and drawn state are kept, and the player must still throw a card to end the
+  turn. Cards are only ever placed on melds. [C][T]
 
 ## 5. Melds (Bakou) — [C][T]
 
@@ -86,7 +90,12 @@ A meld is 3 or more cards laid face up on the Tapis.
   5♥ 6♥ 7♥, A♥ 2♥ 3♥, Q♠ K♠ A♠, 1-2-3-...-K. [C]
 - **Brelan / carré (set)**: 3 or 4 cards of the same rank, in different suits. [C][X]
 - **Ace** is before the 2 (A-2-3, counts 1) or after the K (Q-K-A, counts 10).
-  K-A-2 is refused. [C]
+  K-A-2 is refused. An Ace only ends a run when it is the natural last card
+  (10-J-Q-K-A) and never sits after a Joker. [C]
+- **Display order of a meld:** a Joker sits inside its consecutive run at the missing
+  rank (J-Joker-K, 10-Joker-Q, Joker-K-A is refused), and a run is shown in order
+  A-2-3 … or … 10-J-Q-K-A. The engine's `orderMeldCards` is the single source for every
+  displayed meld. [C][T]
 - **Jokers**: no maximum number of Jokers in a meld ("he can put as many jokers as he
   wants in other melds"). A Joker fills a missing card in a run or a missing suit in a
   set. **Two Jokers cannot be next to each other**: 1-2-J-J-5-6 is refused. [C]
@@ -111,21 +120,32 @@ A meld is 3 or more cards laid face up on the Tapis.
 
 - **Farcha = put melds on the table, then close with one normal card (never a Joker).**
   "It doesn't matter which melds."
-- A player can Farcha from his 14-card hand at the start of his turn: lay 13 cards as
-  melds and throw the last card. With leftover Jokers: e.g. 11 cards in melds + 1 closing
-  card + 2 leftover Jokers. [C]
+- **Farcha needs no Man3a first.** A player whose hand can close may lay his melds
+  without having opened (no 71-point minimum) and then throw the closing card. The
+  melds still need at least one pure trise. [C]
+- A player can Farcha from his 14-card hand at the start of his turn, or from a 15-card
+  hand after drawing or taking the latest thrown card: lay the meld cards and throw the
+  closing card. With leftover Jokers: e.g. 11 cards in melds + 1 closing card + 2
+  leftover Jokers. [C]
+- **Partial lay-down:** the Farcha melds may be laid one complete meld at a time (whole
+  groups), keeping the closing card and any leftover Jokers in hand. A single dragged
+  card lays the whole remaining plan. Once the first Farcha meld is laid, the closing
+  card is reserved: the player must lay the remaining Farcha melds before throwing it,
+  and cannot throw a different card. [C][T]
 - **Taking the latest thrown card to Farcha:** if the top thrown card completes a
   Farcha hand, the player may take it instead of drawing from el carta. The 15-card hand
   lays 14 cards in melds and closes with the last normal card. [C]
-- **No 71-point minimum.** The melds still need at least one pure trise. [C]
 - Leftover cards can only be Jokers. A Joker is never the closing card and is never
   thrown to the pile. [C]
 - The winner scores **0 points**. [C]
 - A player who did not open scores **100**. [C]
 - A player who opened scores **the sum of the cards left in his Kaf**: 2..9 = face value,
   10/J/Q/K = 10, A = 10, Joker = 20. [C][T]
-- Open question: a player who already did Man3a earlier and empties his hand later also
-  closes (Farcha, 0 points) — same rule. [Q-2]
+- **End of the round lay-off (owner, added):** when the round closes, every other
+  player's leftover cards that fit a table meld are laid off automatically (each player
+  keeps at least one card). These lay-offs are **silent and hidden**: a rival's lay-off
+  is not revealed unless that player is the Farcha winner. An unopened hand still
+  counts 100. [C][T]
 
 ## 8. Leftover Jokers when closing — [C][T]
 
@@ -197,6 +217,13 @@ A meld is 3 or more cards laid face up on the Tapis.
   in the centre.
 - Score: opened = Kaf sum; not opened = 100; 1 X = 100.
 - After opening, add cards to any meld of any opened player.
+- Farcha needs no Man3a first: lay melds (partially if wanted), keep the closing card,
+  then throw it. A single card lays the remaining plan.
+- End-of-round lay-off: everyone's fitting leftover cards are laid off silently; a rival's
+  lay-off is only revealed if they win. Unopened hands still count 100.
+- A placement attempted in the centre is refused (+50 each attempt, repeatable) and the
+  turn stays; only throwing puts cards in the centre.
+- Meld display: Joker inside its run, Ace only at a natural run end (A-2-3 or 10-J-Q-K-A).
 - Lowest total wins; target vote in the first round; frich vote in the first round with
   a 45 s countdown (one "no" = play).
 - Targets: 601, 1001, 1201, 1501.
@@ -204,8 +231,8 @@ A meld is 3 or more cards laid face up on the Tapis.
 ### UNCONFIRMED RULES (questions sent, answers pending)
 - **Q-1**: when a Joker goes to the centre, does the winner also get +50, or only the
   other 3 players?
-- **Q-2**: Farcha timing: (a) the Jarey can Farcha with 15 cards before his first throw?
-  (b) a player who already did Man3a and empties his hand later closes with 0 points?
+- **Q-2** *(resolved by owner)*: Farcha needs no prior Man3a, can be laid partially with
+  the closing card reserved, and works from 14 or 15 cards.
 - **Q-3** *(resolved by owner)*: el carta empty reshuffles the centre pile into a new el
   carta; if both are empty there is nothing to draw. What happens when both are empty
   mid-turn is still handled by drawing only when possible.
@@ -227,9 +254,9 @@ flat for unopened in v1 only, next Man3a in v2 = need + 1, one Joker max per mel
 ### IMPLEMENTED IN THE ENGINE + TESTED (`engine/`) — [T]
 `buildDeck`, `shuffle`, `deal`, `cardPoints`, `runPoints`, `kafPoints`, `scoreMeld`,
 `isPureTrise`, `hasPureTrise`, `findBestMeldSplit`, `canOpen`, `findBestOpening`,
-`nextMan3a`, `findFarcha`, `resolveFrich`, `jokerGiftsValid`, `settlement`,
-`resolveTarget`, `xMarks`, `isMatchOver`, `matchChampion`.
-Run `npm test` in `D:/TunisianRami`.
+`nextMan3a`, `findFarcha`, `resolveFrich`, `jokerGiftsValid`, `settlement`, `layOffCards`,
+`orderMeldCards`, `resolveTarget`, `xMarks`, `isMatchOver`, `matchChampion`.
+Run `npm test` in the repo root.
 
 ### NOT BUILT YET
 Round state machine (turn loop, el Jarey throw first, frich vote, Farcha button,

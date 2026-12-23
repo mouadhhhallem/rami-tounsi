@@ -24,10 +24,12 @@ pub struct FarchaOption {
     pub leftover_jokers: Vec<Card>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via_take: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_draw: Option<bool>,
 }
 
 impl FarchaOption {
-    fn from_farcha(seat: usize, f: Farcha, via_take: bool) -> Self {
+    fn from_farcha(seat: usize, f: Farcha, via_take: bool, after_draw: bool) -> Self {
         FarchaOption {
             seat,
             value: f.value,
@@ -35,6 +37,7 @@ impl FarchaOption {
             closing_card: f.closing_card,
             leftover_jokers: f.leftover_jokers,
             via_take: if via_take { Some(true) } else { None },
+            after_draw: if after_draw { Some(true) } else { None },
         }
     }
 }
@@ -121,6 +124,16 @@ pub struct StageOut {
     pub closing_card: Option<Card>,
     pub leftover_jokers: Vec<Card>,
     pub need: Option<i32>,
+    pub laid_value: i32,
+    pub remaining_groups: Vec<Vec<Card>>,
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct CenterPenaltyOut {
+    pub state: GameState,
+    pub penalty: i32,
+    pub score: i32,
 }
 
 #[derive(Clone, Debug)]
@@ -187,8 +200,9 @@ fn must_draw(s: &GameState) -> bool {
 
 fn lay_groups(s: &mut GameState, seat: usize, groups: &[Vec<Card>]) {
     for group in groups {
-        s.melds.push(Meld { owner: seat, cards: group.clone() });
-        let ids: Vec<u32> = group.iter().map(|c| c.id).collect();
+        let ordered = order_meld_cards(group);
+        let ids: Vec<u32> = ordered.iter().map(|c| c.id).collect();
+        s.melds.push(Meld { owner: seat, cards: ordered });
         s.hands[seat].retain(|c| !ids.contains(&c.id));
     }
 }
@@ -238,7 +252,7 @@ fn bot_add_cards(s: &mut GameState, seat: usize) -> usize {
                 let mut test = m.cards.clone();
                 test.push(c.clone());
                 if score_meld(&test) > 0 {
-                    m.cards.push(c.clone());
+                    m.cards = order_meld_cards(&test);
                     s.hands[seat].retain(|x| x.id != c.id);
                     added += 1;
                     progress = true;
@@ -261,7 +275,7 @@ fn begin_turn(s: &mut GameState) {
         let p = s.turn;
         if s.hands[p].len() == HAND_SIZE_OTHER {
             if let Some(f) = find_farcha(&s.hands[p], false) {
-                s.farcha_option = Some(FarchaOption::from_farcha(p, f, false));
+                s.farcha_option = Some(FarchaOption::from_farcha(p, f, false, false));
             }
         }
     }
@@ -455,7 +469,11 @@ pub fn draw(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<DrawO
         .ok_or_else(|| fail("stock_empty", "El carta is empty. Throw a card."))?;
     s.hands[seat].push(card.clone());
     s.drawn = true;
-    s.farcha_option = None;
+    // A drawn card can turn the hand into a closable Farcha hand (15 cards =
+    // 14 meld cards + closing card). The option is only an offer until the
+    // player actually lays a Farcha meld; otherwise a normal throw stays legal.
+    s.farcha_option =
+        find_farcha(&s.hands[seat], true).map(|f| FarchaOption::from_farcha(seat, f, false, true));
     Ok(DrawOut { state: s, card, reshuffled })
 }
 
@@ -517,7 +535,7 @@ pub fn take_discard(state: &GameState, seat: usize) -> EResult<TakeOut> {
     s.deuxieme = false;
     let opens = r.opening.is_some();
     let farcha = r.farcha.is_some();
-    s.farcha_option = r.farcha.map(|f| FarchaOption::from_farcha(seat, f, true));
+    s.farcha_option = r.farcha.map(|f| FarchaOption::from_farcha(seat, f, true, false));
     Ok(TakeOut { state: s, card, opens, farcha })
 }
 
@@ -531,33 +549,73 @@ pub fn stage_meld(state: &GameState, seat: usize, card_ids: &[u32]) -> EResult<S
         return Err(fail("not_your_turn", "It is not your turn."));
     }
 
-    let farcha_ready = state.farcha_option.as_ref().is_some_and(|f| {
-        f.seat == seat && (!state.drawn || (f.via_take == Some(true) && state.drawn))
-    });
-    if farcha_ready {
-        let f = state.farcha_option.clone().unwrap();
-        let via_take = f.via_take == Some(true);
-        let expected = if via_take { HAND_SIZE_OTHER + 1 } else { HAND_SIZE_OTHER };
-        if state.hands[seat].len() != expected {
-            return Err(fail(
-                "farcha_hand",
-                if via_take { "Farcha after taking needs a 15-card hand." } else { "Farcha needs a 14-card hand." },
-            ));
+    // Farcha: no Man3a minimum is needed. Melds can be laid partially, one
+    // complete meld at a time, while the closing card (and any leftover
+    // Jokers) stay in hand.
+    if let Some(f) = state.farcha_option.clone() {
+        if f.seat == seat {
+            let hand = state.hands[seat].clone();
+            let ids: HashSet<u32> = card_ids.iter().copied().collect();
+            let cards: Vec<Card> = hand.iter().filter(|c| ids.contains(&c.id)).cloned().collect();
+            if cards.is_empty() {
+                return Err(fail("no_cards", "No cards selected."));
+            }
+            let plan_ids: HashSet<u32> = f.groups.iter().flatten().map(|c| c.id).collect();
+            let closing_id = f.closing_card.id;
+            // Only intercept selections drawn entirely from the Farcha meld
+            // plan. Anything else (e.g. a different opening or a normal meld
+            // using the closing card) falls through to regular staging.
+            let only_plan = !ids.contains(&closing_id) && ids.iter().all(|id| plan_ids.contains(id));
+            if only_plan {
+                let mut laid_groups: Vec<Vec<Card>> = Vec::new();
+                let mut rest_groups: Vec<Vec<Card>> = Vec::new();
+                let mut partial = false;
+                for group in &f.groups {
+                    let picked = group.iter().filter(|c| ids.contains(&c.id)).count();
+                    if picked == 0 {
+                        rest_groups.push(group.clone());
+                    } else if picked == group.len() {
+                        laid_groups.push(group.clone());
+                    } else {
+                        partial = true;
+                    }
+                }
+                let mut groups_to_lay = laid_groups.clone();
+                let mut remaining = rest_groups.clone();
+                if partial && cards.len() > 1 {
+                    return Err(fail("farcha_group", "Lay a complete meld from the Farcha hand."));
+                }
+                // Dragging a single card to the Tapis lays the whole remaining
+                // Farcha plan; selecting whole meld(s) lays those melds only.
+                if partial && laid_groups.is_empty() && cards.len() == 1 {
+                    groups_to_lay = f.groups.clone();
+                    remaining = Vec::new();
+                }
+                if !groups_to_lay.is_empty() {
+                    let mut s = state.clone();
+                    lay_groups(&mut s, seat, &groups_to_lay);
+                    s.opened[seat] = true;
+                    s.farcha_laid = true;
+                    if let Some(opt) = s.farcha_option.as_mut() {
+                        opt.groups = remaining.clone();
+                    }
+                    let complete = remaining.is_empty();
+                    let laid_value: i32 = groups_to_lay.iter().map(|g| score_meld(g)).sum();
+                    return Ok(StageOut {
+                        state: s,
+                        action: "farcha",
+                        value: f.value,
+                        groups: groups_to_lay,
+                        closing_card: Some(f.closing_card),
+                        leftover_jokers: f.leftover_jokers,
+                        need: None,
+                        laid_value,
+                        remaining_groups: remaining,
+                        complete,
+                    });
+                }
+            }
         }
-        let mut s = state.clone();
-        lay_groups(&mut s, seat, &f.groups);
-        s.opened[seat] = true;
-        s.farcha_option = None;
-        s.farcha_laid = true;
-        return Ok(StageOut {
-            state: s,
-            action: "farcha",
-            value: f.value,
-            groups: f.groups,
-            closing_card: Some(f.closing_card),
-            leftover_jokers: f.leftover_jokers,
-            need: None,
-        });
     }
 
     if state.jarey_first {
@@ -613,6 +671,9 @@ pub fn stage_meld(state: &GameState, seat: usize, card_ids: &[u32]) -> EResult<S
             closing_card: None,
             leftover_jokers: vec![],
             need: Some(need),
+            laid_value: 0,
+            remaining_groups: vec![],
+            complete: false,
         });
     }
     lay_groups(&mut s, seat, &r.groups);
@@ -624,6 +685,9 @@ pub fn stage_meld(state: &GameState, seat: usize, card_ids: &[u32]) -> EResult<S
         closing_card: None,
         leftover_jokers: vec![],
         need: None,
+        laid_value: 0,
+        remaining_groups: vec![],
+        complete: false,
     })
 }
 
@@ -634,14 +698,14 @@ pub fn add_to_meld(state: &GameState, seat: usize, meld_index: usize, card_ids: 
     if state.turn != seat {
         return Err(fail("not_your_turn", "It is not your turn."));
     }
+    if state.farcha_laid {
+        return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
+    }
     if must_draw(state) {
         return Err(fail("must_draw", "Draw from el carta first."));
     }
     if !state.opened[seat] {
         return Err(fail("must_open", "Do Man3a first. Then you can add cards to any meld on the Tapis."));
-    }
-    if state.farcha_laid {
-        return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
     }
     if meld_index >= state.melds.len() {
         return Err(fail("no_meld", "No meld there."));
@@ -662,7 +726,7 @@ pub fn add_to_meld(state: &GameState, seat: usize, meld_index: usize, card_ids: 
             rejected.push(card);
             continue;
         }
-        s.melds[meld_index].cards.push(card.clone());
+        s.melds[meld_index].cards = order_meld_cards(&test);
         s.hands[seat].retain(|c| c.id != card.id);
         added.push(card);
     }
@@ -670,6 +734,25 @@ pub fn add_to_meld(state: &GameState, seat: usize, meld_index: usize, card_ids: 
         return Err(fail("card_does_not_fit", "That card does not fit this meld."));
     }
     Ok(AddOut { state: s, added, rejected, meld_index })
+}
+
+// A placement attempted in the centre of the table (instead of on a meld):
+// the cards are refused and returned; the seat takes an immediate repeatable
+// +50 score penalty and must still throw a card to end the turn.
+pub fn center_penalty(state: &GameState, seat: usize) -> EResult<CenterPenaltyOut> {
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
+    }
+    if state.joker_plan.is_some() {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    let mut s = state.clone();
+    s.scores[seat] += CENTER_PLACEMENT_PENALTY;
+    let score = s.scores[seat];
+    Ok(CenterPenaltyOut { state: s, penalty: CENTER_PLACEMENT_PENALTY, score })
 }
 
 // ---------- Throw, pass, close ----------
@@ -688,6 +771,21 @@ pub fn throw_card(state: &GameState, seat: usize, card_id: u32) -> EResult<Throw
         .ok_or_else(|| fail("not_in_hand", "That card is not in your hand."))?;
     if card.is_joker() {
         return Err(fail("joker_cannot_throw", "A Joker cannot be thrown. Close with a normal card."));
+    }
+    // Once Farcha melds have started, finish laying them and close with the
+    // planned closing card. Before that point the Farcha option is only an
+    // offer, so a normal throw remains legal after drawing.
+    if state.farcha_laid {
+        if let Some(f) = &state.farcha_option {
+            if f.seat == seat {
+                if !f.groups.is_empty() {
+                    return Err(fail("farcha_unlaid", "Lay the remaining Farcha melds first."));
+                }
+                if card_id != f.closing_card.id {
+                    return Err(fail("farcha_closing", "Farcha: throw the closing card to close the round."));
+                }
+            }
+        }
     }
     if must_draw(state) {
         return Err(fail("must_draw", "Draw from el carta first: drag its top card into your hand."));
@@ -802,6 +900,9 @@ pub fn bot_farcha(state: &GameState, seat: usize) -> EResult<StageOut> {
         closing_card: Some(f.closing_card),
         leftover_jokers: f.leftover_jokers,
         need: None,
+        laid_value: 0,
+        remaining_groups: vec![],
+        complete: true,
     })
 }
 
@@ -887,7 +988,7 @@ pub fn bot_discard(state: &GameState, seat: usize) -> EResult<BotDiscardOut> {
                 let mut test = m.cards.clone();
                 test.push(c.clone());
                 if score_meld(&test) > 0 {
-                    m.cards.push(c.clone());
+                    m.cards = order_meld_cards(&test);
                     s.hands[seat].retain(|x| x.id != c.id);
                     placed = true;
                     break;
@@ -917,6 +1018,24 @@ pub fn auto_play(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<
     let actions: Vec<AutoAction> = Vec::new();
     let mut actions = actions;
     let mut s = state.clone();
+    // Timeout during a partially laid Farcha: finish the remaining melds and
+    // close with the planned closing card instead of leaving the seat stuck.
+    if s.farcha_laid && s.farcha_option.as_ref().is_some_and(|f| f.seat == seat) {
+        if let Ok(f) = bot_farcha(&s, seat) {
+            if let Some(card) = f.closing_card {
+                return Ok(AutoOut {
+                    state: f.state,
+                    actions: vec![AutoAction {
+                        kind: "throw".to_string(),
+                        card: Some(card),
+                        reshuffled: false,
+                    }],
+                    closed: true,
+                    passed: false,
+                });
+            }
+        }
+    }
     if !s.jarey_first
         && !s.drawn
         && !s.farcha_laid

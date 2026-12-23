@@ -28,6 +28,9 @@ import {
   shuffle,
   xMarks,
   dealSequence,
+  orderMeldCards,
+  layOffCards,
+  CENTER_PLACEMENT_PENALTY,
 } from './rami-engine.js';
 import {
   SEATS,
@@ -42,6 +45,7 @@ import {
   evaluateStage,
   stageMeld,
   addToMeld,
+  centerPenalty,
   throwCard,
   passTurn,
   giftJoker,
@@ -646,7 +650,9 @@ test('adapter: Farcha from 14 cards lays melds, then the last normal card closes
   assert.equal(lay.state.farchaLaid, true);
   assert.equal(lay.closingCard.id, 't-1-13');
   assert.equal(draw(lay.state, 0).error.code, 'farcha_close');
-  assert.equal(stageMeld(lay.state, 0, ['t-0-4']).error.code, 'farcha_close');
+  assert.equal(stageMeld(lay.state, 0, ['t-1-13']).error.code, 'farcha_close');
+  assert.equal(stageMeld(lay.state, 0, []).error.code, 'no_cards');
+  assert.equal(addToMeld(lay.state, 0, 0, ['t-1-13']).error.code, 'farcha_close');
   const close = throwCard(lay.state, 0, 't-1-13');
   assert.equal(close.ok, true);
   assert.equal(close.closed, true);
@@ -1018,4 +1024,160 @@ test('adapter: match ends at the target (lowest total wins), nextRound rotates t
   assert.equal(n.state.opened[0], false);
   assert.equal(n.state.need, INITIAL_MAN3A);
   assert.equal(SEATS, 4);
+});
+
+test('orderMeldCards: Joker sits at the missing rank, Ace only first or last, sets by suit', () => {
+  const ids = (arr) => arr.map((c) => c.id);
+  const ten = tcard(0, 10);
+  const jack = tcard(0, 11);
+  const queen = tcard(0, 12);
+  const king = tcard(0, 13);
+  const ace = tcard(0, 1);
+  const j = tjoker('j');
+  assert.deepEqual(ids(orderMeldCards([queen, j, ten])), ['t-0-10', 'j', 't-0-12']);
+  assert.deepEqual(ids(orderMeldCards([ace, jack, queen, king, j])), ['j', 't-0-11', 't-0-12', 't-0-13', 't-0-1']);
+  assert.deepEqual(ids(orderMeldCards([king, j, jack, ace])), ['t-0-11', 'j', 't-0-13', 't-0-1']);
+  assert.deepEqual(ids(orderMeldCards([queen, jack, ace, ten, king])), ['t-0-10', 't-0-11', 't-0-12', 't-0-13', 't-0-1']);
+  assert.deepEqual(ids(orderMeldCards([tcard(0, 3), ace, tcard(0, 2)])), ['t-0-1', 't-0-2', 't-0-3']);
+  assert.equal(orderMeldCards([ace, queen, ten, king, j]).at(-1).id, 't-0-1', 'Joker never sits after the Ace');
+  const set = [tcard(2, 7), tcard(0, 7), tjoker('js'), tcard(1, 7)];
+  assert.deepEqual(ids(orderMeldCards(set)), ['t-0-7', 't-1-7', 't-2-7', 'js']);
+  const odd = [tcard(0, 1), tcard(1, 4), tjoker('jx')];
+  assert.equal(orderMeldCards(odd).length, 3, 'fallback keeps every card without panicking');
+  assert.deepEqual(orderMeldCards([]), []);
+});
+
+test('layOffCards / settlement: opened players silently lay off melds and keep at least one card', () => {
+  const run = [tcard(0, 10), tcard(0, 11), tcard(0, 12), tcard(0, 13)];
+  const hand = [...run, tcard(2, 2)];
+  const lay = layOffCards(hand);
+  assert.deepEqual(lay.remaining.map((x) => x.id), ['t-2-2']);
+  assert.equal(lay.groups.length, 1);
+  assert.deepEqual(lay.groups[0].map((x) => x.id), ['t-0-10', 't-0-11', 't-0-12', 't-0-13']);
+  assert.equal(hand.length, 5, 'input hand unchanged');
+  const twoMeldHand = [...run, tcard(2, 8), tcard(3, 8), tcard(1, 8), tcard(2, 3)];
+  const lay2 = layOffCards(twoMeldHand);
+  assert.equal(lay2.groups.length, 2);
+  assert.deepEqual(lay2.remaining.map((x) => x.id), ['t-2-3']);
+  // One card must stay in hand, so a hand made only of one meld lays nothing.
+  const onlyMeld = [tcard(0, 5), tcard(0, 6), tcard(0, 7)];
+  assert.equal(layOffCards(onlyMeld).remaining.length, 3);
+  assert.equal(layOffCards(onlyMeld).groups.length, 0);
+  // Settlement uses the laid-off Kaf for an opened player; unopened still 100.
+  const add = settlement({
+    hands: [[], hand, [tcard(3, 4), tcard(3, 5)], []],
+    opened: [false, true, false, false],
+    winner: 0,
+  });
+  assert.deepEqual(add, [0, 2, 100, 100]);
+});
+
+test('centerPenalty: +50 immediately, repeatable, keeps turn and drawn state', () => {
+  const hand = man3aHand();
+  const s = fakeState([hand], { drawn: true, scores: [10, 20, 30, 40] });
+  const p1 = centerPenalty(s, 0);
+  assert.equal(p1.ok, true);
+  assert.equal(p1.action, 'centerPenalty');
+  assert.equal(p1.penalty, CENTER_PLACEMENT_PENALTY);
+  assert.equal(p1.penalty, 50);
+  assert.equal(p1.state.scores[0], 60);
+  assert.equal(p1.state.turn, 0);
+  assert.equal(p1.state.drawn, true);
+  assert.equal(p1.state.hands[0].length, hand.length);
+  const p2 = centerPenalty(p1.state, 0);
+  assert.equal(p2.ok, true);
+  assert.equal(p2.state.scores[0], 110);
+  assert.equal(p2.state.scores[1], 20);
+  assert.equal(s.scores[0], 10, 'input state unchanged');
+  assert.equal(centerPenalty(s, 1).error.code, 'not_your_turn');
+  assert.equal(centerPenalty({ ...s, phase: 'roundOver' }, 0).error.code, 'not_playing');
+  assert.equal(centerPenalty({ ...s, over: true }, 0).error.code, 'not_playing');
+  const t = throwCard(p2.state, 0, 't-2-1');
+  assert.equal(t.ok, true);
+  assert.equal(t.state.scores[0], 110);
+  assert.equal(t.state.turn, 1);
+});
+
+test('adapter: Farcha can lay melds partially, keeps the closing card and needs no Man3a score', () => {
+  const s0 = fakeState([farchaHand(), [], [], [tcard(2, 2), tcard(2, 4)]], {
+    turn: 3,
+    drawn: true,
+    stock: [tcard(3, 13)],
+  });
+  const s1 = throwCard(s0, 3, 't-2-2').state;
+  assert.equal(throwCard(s1, 0, 't-0-4').error.code, 'must_draw');
+  const first = stageMeld(s1, 0, ['t-2-5', 't-2-6', 't-2-7']);
+  assert.equal(first.ok, true);
+  assert.equal(first.action, 'farcha');
+  assert.equal(first.complete, false);
+  assert.equal(first.laidValue, 18);
+  assert.equal(first.state.melds.length, 1);
+  assert.equal(first.state.hands[0].length, 11);
+  assert.equal(first.state.farchaOption.groups.length, 3);
+  assert.equal(first.state.farchaLaid, true);
+  assert.equal(first.state.opened[0], true);
+  assert.equal(throwCard(first.state, 0, 't-0-4').error.code, 'farcha_unlaid');
+  assert.equal(addToMeld(first.state, 0, 0, ['t-0-4']).error.code, 'farcha_close');
+  const bad = stageMeld(first.state, 0, ['t-0-4', 't-0-5']);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.error.code, 'farcha_group');
+  const rest = stageMeld(first.state, 0, ['t-0-4']);
+  assert.equal(rest.ok, true);
+  assert.equal(rest.action, 'farcha');
+  assert.equal(rest.complete, true);
+  assert.equal(rest.state.melds.length, 4);
+  assert.equal(rest.state.farchaOption.groups.length, 0);
+  assert.equal(rest.state.hands[0].length, 1);
+  assert.equal(rest.state.hands[0][0].id, 't-1-13');
+  const close = throwCard(rest.state, 0, 't-1-13');
+  assert.equal(close.ok, true);
+  assert.equal(close.closed, true);
+  assert.equal(close.state.winner, 0);
+  assert.equal(close.state.phase, 'roundOver');
+  assert.deepEqual(close.state.add, [0, 100, 100, 100]);
+  // The Farcha offer alone is not binding: a normal throw stays legal once drawn.
+  const ready = { ...s1, drawn: true, stock: [] };
+  const normal = throwCard(ready, 0, 't-0-4');
+  assert.equal(normal.ok, true);
+  assert.equal(normal.closed, false);
+  assert.equal(normal.state.farchaOption, null);
+  assert.equal(normal.state.turn, 1);
+  // Selecting the closing card at the start does not trigger the Farcha intercept.
+  const closingOnly = stageMeld(s1, 0, ['t-1-13']);
+  assert.equal(closingOnly.ok, false);
+});
+
+test('adapter: drawing into a 15-card hand offers Farcha, and laying a single card completes it', () => {
+  // 14-card hand: hearts 4-7, diamonds 2-5, clubs 5-7 (11 meld cards),
+  // spades 8 + 9 waiting for the drawn 10, and K♦ as the closing card.
+  const base = [
+    tcard(0, 4), tcard(0, 5), tcard(0, 6), tcard(0, 7),
+    tcard(1, 2), tcard(1, 3), tcard(1, 4), tcard(1, 5),
+    tcard(2, 5), tcard(2, 6), tcard(2, 7),
+    tcard(3, 8), tcard(3, 9),
+    tcard(1, 13),
+  ];
+  assert.equal(findFarcha(base), null, 'not closable at the start of the turn');
+  const s = fakeState([base], { stock: [tcard(3, 10)] });
+  const d = draw(s, 0);
+  assert.equal(d.ok, true);
+  assert.ok(d.state.farchaOption, 'drawing the missing 10♠ offers Farcha');
+  assert.equal(d.state.farchaOption.seat, 0);
+  assert.equal(d.state.farchaOption.afterDraw, true);
+  assert.equal(d.state.farchaOption.viaTake, false);
+  assert.equal(d.state.farchaOption.closingCard.id, 't-1-13');
+  assert.equal(d.state.farchaOption.groups.flat().length, 14);
+  const lay = stageMeld(d.state, 0, ['t-3-8']);
+  assert.equal(lay.ok, true);
+  assert.equal(lay.action, 'farcha');
+  assert.equal(lay.complete, true);
+  assert.equal(lay.state.melds.length, 4);
+  assert.equal(lay.state.hands[0].length, 1);
+  assert.equal(lay.state.hands[0][0].id, 't-1-13');
+  assert.equal(lay.state.opened[0], true);
+  assert.equal(lay.laidValue > 0, true);
+  const close = throwCard(lay.state, 0, 't-1-13');
+  assert.equal(close.ok, true);
+  assert.equal(close.closed, true);
+  assert.equal(close.state.winner, 0);
 });

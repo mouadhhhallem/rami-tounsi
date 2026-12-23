@@ -508,3 +508,256 @@ fn card_labels_match_the_ui() {
     assert_eq!(card_label(&joker(9904)), "Joker");
 }
 
+fn ids(cards: &[Card]) -> Vec<u32> {
+    cards.iter().map(|c| c.id).collect()
+}
+
+fn farcha_meld_13() -> Vec<Card> {
+    vec![
+        c(0, 4), c(0, 5), c(0, 6), c(0, 7),
+        c(1, 2), c(1, 3), c(1, 4),
+        c(2, 5), c(2, 6), c(2, 7),
+        c(3, 8), c(3, 9), c(3, 10),
+    ]
+}
+
+fn farcha_hand() -> Vec<Card> {
+    let mut h = farcha_meld_13();
+    h.push(c(1, 13));
+    h
+}
+
+#[test]
+fn order_meld_cards_places_jokers_and_aces_correctly() {
+    let ten = c(0, 10);
+    let jack = c(0, 11);
+    let queen = c(0, 12);
+    let king = c(0, 13);
+    let ace = c(0, 1);
+    let j = joker(9905);
+    assert_eq!(
+        ids(&order_meld_cards(&[queen.clone(), j.clone(), ten.clone()])),
+        vec![ten.id, j.id, queen.id]
+    );
+    assert_eq!(
+        ids(&order_meld_cards(&[ace.clone(), jack.clone(), queen.clone(), king.clone(), j.clone()])),
+        vec![j.id, jack.id, queen.id, king.id, ace.id]
+    );
+    assert_eq!(
+        ids(&order_meld_cards(&[king.clone(), j.clone(), jack.clone(), ace.clone()])),
+        vec![jack.id, j.id, king.id, ace.id]
+    );
+    assert_eq!(
+        ids(&order_meld_cards(&[
+            queen.clone(),
+            jack.clone(),
+            ace.clone(),
+            ten.clone(),
+            king.clone()
+        ])),
+        vec![ten.id, jack.id, queen.id, king.id, ace.id]
+    );
+    assert_eq!(
+        ids(&order_meld_cards(&[c(0, 3), ace.clone(), c(0, 2)])),
+        vec![ace.id, c(0, 2).id, c(0, 3).id]
+    );
+    let no_joker_after_ace =
+        order_meld_cards(&[ace.clone(), queen.clone(), ten.clone(), king.clone(), j.clone()]);
+    assert_eq!(no_joker_after_ace.last().unwrap().id, ace.id);
+
+    let set = vec![c(2, 7), c(0, 7), joker(9906), c(1, 7)];
+    assert_eq!(
+        ids(&order_meld_cards(&set)),
+        vec![c(0, 7).id, c(1, 7).id, c(2, 7).id, 9906]
+    );
+    let odd = vec![c(0, 1), c(1, 4), joker(9907)];
+    assert_eq!(order_meld_cards(&odd).len(), 3);
+    assert!(order_meld_cards(&[]).is_empty());
+}
+
+#[test]
+fn lay_off_cards_and_settlement_use_kaf_values() {
+    let run = vec![c(0, 10), c(0, 11), c(0, 12), c(0, 13)];
+    let mut hand = run.clone();
+    hand.push(c(2, 2));
+    let lay = lay_off_cards(&hand);
+    assert_eq!(ids(&lay.remaining), vec![c(2, 2).id]);
+    assert_eq!(lay.groups.len(), 1);
+    assert_eq!(ids(&lay.groups[0]), ids(&run));
+    assert_eq!(hand.len(), 5, "input hand unchanged");
+
+    let mut two_meld_hand = run;
+    two_meld_hand.extend([c(2, 8), c(3, 8), c(1, 8), c(2, 3)]);
+    let lay2 = lay_off_cards(&two_meld_hand);
+    assert_eq!(lay2.groups.len(), 2);
+    assert_eq!(ids(&lay2.remaining), vec![c(2, 3).id]);
+
+    let only_meld = vec![c(0, 5), c(0, 6), c(0, 7)];
+    let lay3 = lay_off_cards(&only_meld);
+    assert_eq!(lay3.remaining.len(), 3);
+    assert!(lay3.groups.is_empty());
+
+    let hands: [Vec<Card>; 4] = [
+        vec![],
+        hand,
+        vec![c(3, 4), c(3, 5)],
+        vec![],
+    ];
+    let opened = [false, true, false, false];
+    let add = settlement(&hands, &opened, 0, &std::collections::BTreeMap::new());
+    assert_eq!(add, [0, 2, 100, 100]);
+}
+
+#[test]
+fn center_penalty_is_repeatable_and_preserves_turn_and_drawn() {
+    let mut s = base_state();
+    s.hands[0] = man3a_hand();
+    s.drawn = true;
+    s.scores = [10, 20, 30, 40];
+    let hand_len = s.hands[0].len();
+    let p1 = center_penalty(&s, 0).unwrap();
+    assert_eq!(p1.penalty, CENTER_PLACEMENT_PENALTY);
+    assert_eq!(p1.penalty, 50);
+    assert_eq!(p1.score, 60);
+    assert_eq!(p1.state.scores[0], 60);
+    assert_eq!(p1.state.turn, 0);
+    assert!(p1.state.drawn);
+    assert_eq!(p1.state.hands[0].len(), hand_len);
+    let p2 = center_penalty(&p1.state, 0).unwrap();
+    assert_eq!(p2.score, 110);
+    assert_eq!(p2.state.scores[1], 20);
+    assert_eq!(s.scores[0], 10, "input state unchanged");
+    assert_eq!(center_penalty(&s, 1).unwrap_err().code, "not_your_turn");
+    let mut over_state = s.clone();
+    over_state.phase = "roundOver".to_string();
+    assert_eq!(center_penalty(&over_state, 0).unwrap_err().code, "not_playing");
+    over_state = s.clone();
+    over_state.over = true;
+    assert_eq!(center_penalty(&over_state, 0).unwrap_err().code, "not_playing");
+    let t = throw_card(&p2.state, 0, c(2, 1).id).unwrap();
+    assert_eq!(t.state.scores[0], 110);
+    assert_eq!(t.state.turn, 1);
+}
+
+#[test]
+fn drawing_into_fifteen_cards_offers_farcha_and_a_single_card_completes_it() {
+    let base = vec![
+        c(0, 4), c(0, 5), c(0, 6), c(0, 7),
+        c(1, 2), c(1, 3), c(1, 4), c(1, 5),
+        c(2, 5), c(2, 6), c(2, 7),
+        c(3, 8), c(3, 9),
+        c(1, 13),
+    ];
+    assert!(find_farcha(&base, false).is_none());
+    let mut s = base_state();
+    s.hands[0] = base;
+    s.stock = vec![c(3, 10)];
+    let mut r = rng();
+    let d = draw(&s, 0, &mut r).unwrap();
+    let opt = d.state.farcha_option.clone().expect("drawing the missing 10 offers Farcha");
+    assert_eq!(opt.seat, 0);
+    assert_eq!(opt.after_draw, Some(true));
+    assert_eq!(opt.closing_card.id, c(1, 13).id);
+    assert_eq!(opt.groups.iter().map(|g| g.len()).sum::<usize>(), 14);
+    let lay = stage_meld(&d.state, 0, &[c(3, 8).id]).unwrap();
+    assert_eq!(lay.action, "farcha");
+    assert!(lay.complete);
+    assert_eq!(lay.state.melds.len(), 4);
+    assert_eq!(lay.state.hands[0].len(), 1);
+    assert_eq!(lay.state.hands[0][0].id, c(1, 13).id);
+    assert!(lay.state.opened[0]);
+    assert!(lay.laid_value > 0);
+    let close = throw_card(&lay.state, 0, c(1, 13).id).unwrap();
+    assert!(close.closed);
+    assert_eq!(close.state.winner, Some(0));
+}
+
+#[test]
+fn farcha_lays_partially_and_enforces_closing_constraints() {
+    let mut s0 = base_state();
+    s0.hands[0] = farcha_hand();
+    s0.hands[3] = vec![c(2, 2), c(2, 4)];
+    s0.turn = 3;
+    s0.drawn = true;
+    s0.stock = vec![c(3, 13)];
+    let s1 = throw_card(&s0, 3, c(2, 2).id).unwrap().state;
+    assert_eq!(s1.turn, 0);
+    let opt = s1.farcha_option.clone().expect("Farcha is detected at the start of the turn");
+    assert_eq!(opt.seat, 0);
+    assert_eq!(opt.closing_card.id, c(1, 13).id);
+    assert_eq!(throw_card(&s1, 0, c(0, 4).id).unwrap_err().code, "must_draw");
+
+    let first = stage_meld(&s1, 0, &[c(2, 5).id, c(2, 6).id, c(2, 7).id]).unwrap();
+    assert_eq!(first.action, "farcha");
+    assert!(!first.complete);
+    assert_eq!(first.laid_value, 18);
+    assert_eq!(first.state.melds.len(), 1);
+    assert_eq!(first.state.hands[0].len(), 11);
+    assert_eq!(first.state.farcha_option.as_ref().unwrap().groups.len(), 3);
+    assert!(first.state.farcha_laid);
+    assert!(first.state.opened[0]);
+    assert_eq!(throw_card(&first.state, 0, c(0, 4).id).unwrap_err().code, "farcha_unlaid");
+    assert_eq!(
+        add_to_meld(&first.state, 0, 0, &[c(0, 4).id]).unwrap_err().code,
+        "farcha_close"
+    );
+    let bad = stage_meld(&first.state, 0, &[c(0, 4).id, c(0, 5).id]).unwrap_err();
+    assert_eq!(bad.code, "farcha_group");
+    let rest = stage_meld(&first.state, 0, &[c(0, 4).id]).unwrap();
+    assert_eq!(rest.action, "farcha");
+    assert!(rest.complete);
+    assert_eq!(rest.state.melds.len(), 4);
+    assert_eq!(rest.state.farcha_option.as_ref().unwrap().groups.len(), 0);
+    assert_eq!(rest.state.hands[0].len(), 1);
+    assert_eq!(rest.state.hands[0][0].id, c(1, 13).id);
+    let close = throw_card(&rest.state, 0, c(1, 13).id).unwrap();
+    assert!(close.closed);
+    assert_eq!(close.state.winner, Some(0));
+    assert_eq!(close.state.phase, "roundOver");
+
+    // The Farcha offer alone is not binding: a normal throw stays legal once drawn.
+    let mut ready = s1.clone();
+    ready.drawn = true;
+    ready.stock = vec![];
+    let normal = throw_card(&ready, 0, c(0, 4).id).unwrap();
+    assert!(!normal.closed);
+    assert!(normal.state.farcha_option.is_none());
+    assert_eq!(normal.state.turn, 1);
+    // Selecting the closing card at the start does not trigger the intercept.
+    assert!(stage_meld(&s1, 0, &[c(1, 13).id]).is_err());
+}
+
+#[test]
+fn add_to_meld_orders_the_extended_meld_and_checks_farcha_first() {
+    let mut s = base_state();
+    s.opened[0] = true;
+    s.drawn = true;
+    s.melds.push(Meld {
+        owner: 0,
+        cards: vec![c(0, 12), c(0, 10), c(0, 11)],
+    });
+    s.hands[0] = vec![c(0, 13), c(2, 2)];
+    let out = add_to_meld(&s, 0, 0, &[c(0, 13).id]).unwrap();
+    assert_eq!(
+        ids(&out.state.melds[0].cards),
+        vec![c(0, 10).id, c(0, 11).id, c(0, 12).id, c(0, 13).id]
+    );
+    assert_eq!(out.added.len(), 1);
+
+    // farchaLaid is checked before mustDraw on addToMeld.
+    let mut f = base_state();
+    f.farcha_laid = true;
+    let fch = find_farcha(&farcha_hand(), false).unwrap();
+    f.farcha_option = Some(FarchaOption {
+        seat: 0,
+        value: fch.value,
+        groups: fch.groups,
+        closing_card: fch.closing_card,
+        leftover_jokers: fch.leftover_jokers,
+        via_take: None,
+        after_draw: None,
+    });
+    f.hands[0] = farcha_hand();
+    assert_eq!(add_to_meld(&f, 0, 0, &[c(0, 4).id]).unwrap_err().code, "farcha_close");
+}
+

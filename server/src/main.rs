@@ -388,6 +388,14 @@ fn random_code() -> String {
     (0..4).map(|_| CH[rng.gen_range(0..CH.len())] as char).collect()
 }
 
+fn clean_chat_text(v: Option<&Value>) -> String {
+    let raw = v.and_then(|x| x.as_str()).unwrap_or("");
+    let stripped: String = raw.chars().filter(|c| !c.is_control()).collect();
+    let trimmed = stripped.trim();
+    let capped: String = trimmed.chars().take(240).collect();
+    capped.trim().to_string()
+}
+
 fn ids_from(msg: &Value) -> Vec<u32> {
     let raw = msg
         .get("ids")
@@ -616,6 +624,9 @@ fn apply_action(
             if let Some(n) = out.need {
                 ev["need"] = json!(n);
             }
+            if out.action == "farcha" {
+                ev["complete"] = json!(out.complete);
+            }
             room.last_event = Some(ev);
             Ok(commit_state(room, true))
         }
@@ -675,6 +686,14 @@ fn apply_action(
             keep_or_arm(&g, &mut next, true);
             room.game = Some(next);
             room.last_event = Some(json!({"kind": "pass", "seat": seat}));
+            Ok(commit_state(room, true))
+        }
+        "centerPenalty" => {
+            let out = center_penalty(&g, seat)?;
+            let mut next = out.state;
+            keep_or_arm(&g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({"kind": "centerPenalty", "seat": seat, "penalty": out.penalty}));
             Ok(commit_state(room, true))
         }
         other => Err(err("unknown_action", &format!("Unknown table action: {other}"))),
@@ -813,7 +832,11 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                 }
             }
             // Full table or match in progress: watch as a spectator.
-            room.spectators.push(Spectator { conn_id: conn.id, tx: conn.tx.clone() });
+            room.spectators.push(Spectator {
+                conn_id: conn.id,
+                name: name.clone(),
+                tx: conn.tx.clone(),
+            });
             let payload = spectate_payload(room).to_string();
             drop(rooms);
             conn.room = Some(code);
@@ -907,6 +930,79 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                 Ok(commit) => finish_commit(state, &code, commit),
                 Err(e) => send_err(&conn.tx, e.code, &e.message),
             }
+        }
+        "chat" => {
+            let text = clean_chat_text(v.get("text"));
+            if text.is_empty() {
+                return;
+            }
+            let Some(code) = conn.room.clone() else { return };
+            let outbox: Vec<(Tx, String)> = {
+                let mut rooms = state.rooms.lock().await;
+                let Some(room) = rooms.get_mut(&code) else { return };
+                let (sender_seat, sender_name): (Option<usize>, String) = if let Some(s) = conn.seat {
+                    match room.seats.get(s).and_then(|p| p.as_ref()) {
+                        Some(p) if !p.is_bot => (Some(s), p.name.clone()),
+                        _ => return,
+                    }
+                } else {
+                    match room.spectators.iter().find(|sp| sp.conn_id == conn.id) {
+                        Some(sp) => (None, sp.name.clone()),
+                        None => return,
+                    }
+                };
+                let ts = now_ms();
+                let entry = json!({
+                    "seat": match sender_seat { Some(s) => json!(s), None => Value::Null },
+                    "name": sender_name,
+                    "text": text.clone(),
+                    "ts": ts,
+                });
+                room.chat.push(entry);
+                const CHAT_HISTORY_CAP: usize = 80;
+                if room.chat.len() > CHAT_HISTORY_CAP {
+                    let excess = room.chat.len() - CHAT_HISTORY_CAP;
+                    room.chat.drain(0..excess);
+                }
+                room.last_active = ts;
+                let mut out = Vec::new();
+                for (i, seat_opt) in room.seats.iter().enumerate() {
+                    let Some(p) = seat_opt else { continue };
+                    if p.is_bot || !p.connected {
+                        continue;
+                    }
+                    let Some(tx) = &p.tx else { continue };
+                    let seat_val: i64 = match sender_seat {
+                        Some(s) => local_seat(i, s) as i64,
+                        None => -1,
+                    };
+                    let shown = if sender_seat == Some(i) { "You".to_string() } else { sender_name.clone() };
+                    let payload = json!({
+                        "type": "chat",
+                        "seat": seat_val,
+                        "name": shown,
+                        "text": text.clone(),
+                        "ts": ts,
+                    });
+                    out.push((tx.clone(), payload.to_string()));
+                }
+                let spec_seat: i64 = match sender_seat {
+                    Some(s) => s as i64,
+                    None => -1,
+                };
+                for sp in &room.spectators {
+                    let payload = json!({
+                        "type": "chat",
+                        "seat": spec_seat,
+                        "name": sender_name.clone(),
+                        "text": text.clone(),
+                        "ts": ts,
+                    });
+                    out.push((sp.tx.clone(), payload.to_string()));
+                }
+                out
+            };
+            send_outbox(outbox);
         }
         "ping" => send_json(&conn.tx, json!({"type": "pong"})),
         _ => send_err(&conn.tx, "unknown", "Unknown message."),

@@ -18,6 +18,7 @@ pub struct Player {
 
 pub struct Spectator {
     pub conn_id: u64,
+    pub name: String,
     pub tx: Tx,
 }
 
@@ -32,6 +33,7 @@ pub struct Room {
     pub frich_votes: [Option<bool>; 4],
     pub epoch: u64,
     pub last_event: Option<Value>,
+    pub chat: Vec<Value>,
     pub created_at: u64,
     pub last_active: u64,
 }
@@ -57,6 +59,7 @@ impl Room {
             frich_votes: [None; 4],
             epoch: 0,
             last_event: None,
+            chat: Vec::new(),
             created_at: now_ms(),
             last_active: now_ms(),
         }
@@ -196,6 +199,31 @@ fn rotate_state(g: &GameState, viewer: usize, _room: &Room, msg: &str) -> Value 
     v
 }
 
+// Chat history rotated for a viewer. `Some(viewer)` is a seated human (own
+// messages show as "You", seats are local offsets); `None` is a spectator
+// (actual seats and real names).
+pub fn chat_history(room: &Room, viewer: Option<usize>) -> Vec<Value> {
+    room.chat
+        .iter()
+        .map(|entry| {
+            let actual = entry.get("seat").and_then(|v| v.as_u64()).map(|s| s as usize);
+            let name = entry.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let text = entry.get("text").cloned().unwrap_or_else(|| json!(""));
+            let ts = entry.get("ts").cloned().unwrap_or(Value::Null);
+            match (viewer, actual) {
+                (Some(v), Some(a)) => {
+                    let local = local_seat(v, a);
+                    let shown = if a == v { "You" } else { name };
+                    json!({"seat": local, "name": shown, "text": text, "ts": ts})
+                }
+                (Some(_), None) => json!({"seat": -1, "name": name, "text": text, "ts": ts}),
+                (None, Some(a)) => json!({"seat": a, "name": name, "text": text, "ts": ts}),
+                (None, None) => json!({"seat": -1, "name": name, "text": text, "ts": ts}),
+            }
+        })
+        .collect()
+}
+
 fn rotate_event(event: &Value, viewer: usize) -> Value {
     let mut ev = event.clone();
     if let Some(obj) = ev.as_object_mut() {
@@ -236,7 +264,8 @@ pub fn lobby_payload(room: &Room, viewer: usize) -> Value {
             "goal": room.goal,
             "started": room.started,
             "seats": seats,
-        }
+        },
+        "chat": chat_history(room, Some(viewer)),
     })
 }
 
@@ -290,6 +319,7 @@ pub fn state_payload(room: &Room, viewer: usize, msg: &str) -> Value {
         "state": rotate_state(g, viewer, room, msg),
         "event": event,
         "now": now_ms(),
+        "chat": chat_history(room, Some(viewer)),
     })
 }
 
@@ -363,13 +393,15 @@ pub fn spectate_payload(room: &Room) -> Value {
                 "goal": room.goal,
                 "started": false,
                 "seats": seat_rows(room, None),
-            }
+            },
+            "chat": chat_history(room, None),
         });
     };
     let msg = msg_for(room, usize::MAX, g, room.last_event.as_ref());
     let mut base = state_payload(room, 0, &msg);
     if let Some(obj) = base.as_object_mut() {
         obj.insert("type".to_string(), json!("spectator"));
+        obj.insert("chat".to_string(), json!(chat_history(room, None)));
         obj.insert(
             "names".to_string(),
             json!((0..4).map(|i| seat_label(room, i)).collect::<Vec<_>>()),
@@ -619,6 +651,7 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
             }
         }
         "giftTimeout" => format!("{who}'s leftover Jokers were given automatically."),
+        "centerPenalty" => format!("{who} put a card in the centre: +50."),
         _ => fallback_msg(room, viewer, g),
     }
 }

@@ -134,6 +134,11 @@ function checkPrivacy(msg, humanCount) {
   checkPrivacy(playStateB, 2);
   assert.equal(playStateB.state.jareyFirst, true);
   const aPlay = await a.waitFor((m) => m.type === 'state' && m.state.phase === 'play', 5000, 'phase play A');
+  // Deterministic out-of-turn refusal: seat 0 (El Jarey) must throw first, so
+  // seat 1 cannot draw yet. Earlier the check raced the bots after a throw.
+  b.action('draw');
+  const outErr = await b.waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', 3000, 'out of turn error');
+  assert.equal(outErr.code, 'not_your_turn');
 
   // Play a few turns: when it is our turn, draw and throw first normal card (or throw if jarey first)
   const clients = [a, b];
@@ -204,12 +209,7 @@ function checkPrivacy(msg, humanCount) {
       }
     }
   }
-  // Out-of-turn action is refused
-  if (cur[0] && cur[0].state.phase === 'play' && cur[0].state.turn !== 0) {
-    a.action('draw');
-    const e = await a.waitFor((m) => m.type === 'error', 3000, 'out of turn error');
-    assert.ok(['not_your_turn', 'already_drawn', 'jarey_throw_first'].includes(e.code), e.code);
-  }
+  // Out-of-turn refusal is covered deterministically at the start of play above.
 
   // Reconnect with token keeps seat and hand
   const curA = await a.waitFor((m) => m.type === 'state', 4000, 'state before reconnect').catch(() => null);
@@ -313,5 +313,149 @@ function checkPrivacy(msg, humanCount) {
   const health = await res.json();
   assert.equal(health.ok, true);
   console.log('PASS: no_room error + health', health);
+}
+
+// ---------- centerPenalty: +50 immediate, repeatable, keeps turn/drawn/hand ----------
+{
+  const { c: a, code } = await createRoom('Penalty');
+  a.send({ type: 'start', goal: 601 });
+  const start = await a.waitFor((m) => m.type === 'state' && m.event?.kind === 'start', 6000, 'penalty start');
+  assert.ok(Array.isArray(start.chat), 'start payload includes chat history array');
+  a.action('frich', { vote: false });
+  await a.waitFor((m) => m.type === 'state' && m.state.phase === 'play', 5000, 'penalty play');
+  // Bots may hold the turn first; wait until it is the human's turn.
+  let turnState = await a.waitFor(
+    (m) => m.type === 'state' && m.state.phase === 'play' && !m.state.over && !m.state.jokerPlan && m.state.turn === 0,
+    15000,
+    'human turn for centerPenalty'
+  );
+  const beforeHand = turnState.state.hands[0].map((c) => c.id).sort((x, y) => x - y);
+  const beforeScore = turnState.state.scores[0];
+  const beforeDrawn = turnState.state.drawn;
+
+  a.action('centerPenalty');
+  const p1 = await a.waitFor(
+    (m) => m.type === 'state' && m.event?.kind === 'centerPenalty' && m.event?.seat === 0,
+    4000,
+    'centerPenalty 1'
+  );
+  assert.equal(p1.event.penalty, 50);
+  assert.equal(p1.state.scores[0], beforeScore + 50);
+  assert.equal(p1.state.turn, 0, 'turn unchanged by centerPenalty');
+  assert.equal(p1.state.drawn, beforeDrawn, 'drawn unchanged by centerPenalty');
+  assert.deepEqual(p1.state.hands[0].map((c) => c.id).sort((x, y) => x - y), beforeHand, 'hand unchanged');
+  assert.equal(p1.state.hands[0].length, beforeHand.length);
+
+  a.action('centerPenalty');
+  const p2 = await a.waitFor(
+    (m) => m.type === 'state' && m.event?.kind === 'centerPenalty' && m.event?.seat === 0,
+    4000,
+    'centerPenalty 2'
+  );
+  assert.equal(p2.event.penalty, 50);
+  assert.equal(p2.state.scores[0], beforeScore + 100);
+  assert.equal(p2.state.turn, 0);
+  assert.equal(p2.state.drawn, beforeDrawn);
+  assert.deepEqual(p2.state.hands[0].map((c) => c.id).sort((x, y) => x - y), beforeHand, 'hand still unchanged');
+  assert.equal(p2.state.deadline, p1.state.deadline, 'deadline preserved by centerPenalty');
+  a.close();
+  console.log('PASS: centerPenalty +50 repeatable, keeps turn/drawn/hand');
+  await sleep(250);
+}
+
+// ---------- chat: seated/spectator broadcast, rotation, history on reconnect/join ----------
+{
+  const { c: a, code, token: tokenA } = await createRoom('Aya');
+  const b = await joinRoom(code, 'Bilal');
+  const lobbies = await Promise.all([
+    a.waitFor((m) => m.type === 'lobby' && m.room.seats.filter(Boolean).length === 2, 5000, 'chat lobby A'),
+    b.waitFor((m) => m.type === 'lobby' && m.room.seats.filter(Boolean).length === 2, 5000, 'chat lobby B'),
+  ]);
+  const tokenB = lobbies[1].room.token;
+  assert.ok(Array.isArray(lobbies[0].chat), 'lobby payload includes chat array');
+  const startStates = await startAndReadStates([a, b]);
+  assert.ok(Array.isArray(startStates[0].chat), 'state payload includes chat array');
+
+  const spec = await joinRoom(code, 'Watcher');
+  const specStart = await spec.waitFor((m) => m.type === 'spectator', 5000, 'chat spectator payload');
+  assert.ok(Array.isArray(specStart.chat), 'spectator payload includes chat array');
+  assert.equal(specStart.chat.length, 0);
+
+  // Seated sender Aya -> Aya "You" seat 0; Bilal sees local seat 3; spectator sees actual seat 0.
+  a.send({ type: 'chat', text: '  salam  ' });
+  const [cA1, cB1, cS1] = await Promise.all([
+    a.waitFor((m) => m.type === 'chat' && m.text === 'salam', 4000, 'chat A1'),
+    b.waitFor((m) => m.type === 'chat' && m.text === 'salam', 4000, 'chat B1'),
+    spec.waitFor((m) => m.type === 'chat' && m.text === 'salam', 4000, 'chat S1'),
+  ]);
+  assert.equal(cA1.seat, 0);
+  assert.equal(cA1.name, 'You');
+  assert.equal(typeof cA1.ts, 'number');
+  assert.equal(cB1.seat, 3);
+  assert.equal(cB1.name, 'Aya');
+  assert.equal(cS1.seat, 0);
+  assert.equal(cS1.name, 'Aya');
+  await sleep(80);
+  assert.equal(a.queue.filter((m) => m.type === 'state').length, 0, 'chat does not emit state');
+  assert.equal(b.queue.filter((m) => m.type === 'state').length, 0, 'chat does not emit state');
+
+  // Seated sender Bilal -> Aya sees seat 1; Bilal "You" seat 0; spectator actual seat 1.
+  b.send({ type: 'chat', text: 'bonjour' });
+  const [cA2, cB2, cS2] = await Promise.all([
+    a.waitFor((m) => m.type === 'chat' && m.text === 'bonjour', 4000, 'chat A2'),
+    b.waitFor((m) => m.type === 'chat' && m.text === 'bonjour', 4000, 'chat B2'),
+    spec.waitFor((m) => m.type === 'chat' && m.text === 'bonjour', 4000, 'chat S2'),
+  ]);
+  assert.equal(cA2.seat, 1);
+  assert.equal(cA2.name, 'Bilal');
+  assert.equal(cB2.seat, 0);
+  assert.equal(cB2.name, 'You');
+  assert.equal(cS2.seat, 1);
+  assert.equal(cS2.name, 'Bilal');
+
+  // Spectator sender -> seat -1, real spectator name for everyone.
+  spec.send({ type: 'chat', text: '\u0007hi all\u0001' });
+  const [cA3, cB3, cS3] = await Promise.all([
+    a.waitFor((m) => m.type === 'chat' && m.text === 'hi all', 4000, 'chat A3'),
+    b.waitFor((m) => m.type === 'chat' && m.text === 'hi all', 4000, 'chat B3'),
+    spec.waitFor((m) => m.type === 'chat' && m.text === 'hi all', 4000, 'chat S3'),
+  ]);
+  for (const m of [cA3, cB3, cS3]) {
+    assert.equal(m.seat, -1);
+    assert.equal(m.name, 'Watcher');
+    assert.equal(m.text, 'hi all');
+  }
+
+  // Reconnect Bilal with token: lobby and state payloads carry rotated history.
+  b.close();
+  await sleep(200);
+  const b2 = await joinRoom(code, 'Bilal', tokenB);
+  const reconLobby = await b2.waitFor((m) => m.type === 'lobby', 5000, 'chat reconnect lobby');
+  assert.equal(reconLobby.room.seat, 1);
+  assert.equal(reconLobby.chat.length, 3);
+  assert.deepEqual(reconLobby.chat.map((x) => [x.seat, x.name, x.text]), [
+    [3, 'Aya', 'salam'],
+    [0, 'You', 'bonjour'],
+    [-1, 'Watcher', 'hi all'],
+  ]);
+  const reconState = await b2.waitFor((m) => m.type === 'state', 5000, 'chat reconnect state');
+  assert.deepEqual(reconState.chat.map((x) => [x.seat, x.name, x.text]), [
+    [3, 'Aya', 'salam'],
+    [0, 'You', 'bonjour'],
+    [-1, 'Watcher', 'hi all'],
+  ]);
+
+  // A fresh spectator join gets the stored history with actual seats and real names.
+  const late = await joinRoom(code, 'Late');
+  const lateSpec = await late.waitFor((m) => m.type === 'spectator', 5000, 'chat late spectator');
+  assert.deepEqual(lateSpec.chat.map((x) => [x.seat, x.name, x.text]), [
+    [0, 'Aya', 'salam'],
+    [1, 'Bilal', 'bonjour'],
+    [-1, 'Watcher', 'hi all'],
+  ]);
+
+  for (const x of [a, b2, spec, late]) x.close();
+  console.log('PASS: chat broadcast, seat rotation, spectator sender, reconnect/join history');
+  await sleep(250);
 }
 console.log('ALL ONLINE WS TESTS PASSED');

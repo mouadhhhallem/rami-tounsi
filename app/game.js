@@ -3,7 +3,7 @@
 // chips with fanned card backs, gold turn timer, thrown pile in the center of
 // the tapis. Rules come from engine/rami-engine.js (confirmed rules in RULEBOOK.md).
 
-import { TARGETS, FRICH_SECONDS, xMarks } from '../engine/rami-engine.js';
+import { TARGETS, FRICH_SECONDS, xMarks, orderMeldCards, scoreMeld } from '../engine/rami-engine.js';
 import {
   createMatch,
   beginRound,
@@ -17,6 +17,7 @@ import {
   stageMeld,
   addToMeld,
   throwCard,
+  centerPenalty,
   passTurn as passTurnIntent,
   giftJoker,
   autoGiftJoker,
@@ -43,28 +44,39 @@ const RANK_LABEL = ['', 'A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 
 const SUIT_SYMBOL = ['♥', '♦', '♣', '♠'];
 
 const TURN_SECONDS = 45;
-const FW = 1440;
-const FH = 900;
+const DESIGN_W = 1440;
+const DESIGN_H = 900;
 const CARD_R = 1.72; // height / width of every card
 const W_HAND = 92;
-const W_MELD = 40;
-const W_PILE = 72;
-const W_PEND = 46;
-const W_STOCK = 64;
-const W_FLY = 76;
-const HAND_CX = 720;
-const HAND_MAX_W = 940;
+const W_MELD = 56;
+const W_PILE = 80;
+const W_PEND = 52;
+const W_STOCK = 74;
+const W_FLY = 80;
 const HAND_STEP_MAX = 58;
 const HAND_MIN_STEP = 32;
-const HAND_BASE = 704;
-const DECK = { x: 1358, y: 668 };
-const PILE = { x: 720, y: 424 };
 const RING_R = 40;
 const RING_C = 2 * Math.PI * RING_R;
 const SHUFFLE_MS = 950;
 const DEAL_STEP = 74;
 const DEAL_FLIGHT = 300;
 const EMOJI_FONT = '"Segoe UI Emoji","Apple Color Emoji","Noto Color Emoji",sans-serif';
+
+// The table is one coordinate frame in design units (1440 x 900 on a 16:10
+// screen). It is scaled uniformly to the viewport and then extended on the
+// longer axis, so the wood and felt fill the whole page and only the vertical
+// layout stays fixed. Every anchor below is recomputed in layout().
+let FW = DESIGN_W;
+let FH = DESIGN_H;
+let HAND_CX = DESIGN_W / 2;
+let HAND_MAX_W = 940;
+let HAND_BASE = 704;
+let DECK = { x: 1358, y: 668 };
+let PILE = { x: 720, y: 424 };
+let SLOT_ROW = { x: 330, y: 570, w: 780, h: 122 };
+const SLOT_COUNT = 5;
+const SLOT_W = 148;
+const SLOT_GAP = 8;
 
 // Sprite atlas (assets/cards-spritesheet.jpeg, 1232 x 1280, 6 rows).
 const SPRITE = '../assets/cards-spritesheet.jpeg';
@@ -119,23 +131,45 @@ const fxLayer = document.getElementById('fx-layer');
 const ghostEl = document.getElementById('ghost-layer');
 const root = document.documentElement;
 
-// ---------- Layout (fixed 1440 x 900 landscape frame, scaled to fit) ----------
+// ---------- Layout (one design frame, scaled to fill the viewport) ----------
 
 let L = { s: 1, ox: 0, oy: 0, vw: innerWidth, vh: innerHeight };
+let layoutTimer = null;
+
+function relayout() {
+  layout();
+  render();
+  // Some browsers dispatch resize before innerWidth/innerHeight settle
+  // (notably under devtools emulation): one short follow-up keeps the frame
+  // exactly on the viewport.
+  clearTimeout(layoutTimer);
+  layoutTimer = setTimeout(() => {
+    layoutTimer = null;
+    layout();
+    render();
+  }, 140);
+}
 
 function layout() {
   const vw = innerWidth;
   const vh = innerHeight;
-  const s = Math.min(vw / FW, vh / FH);
-  const ox = (vw - FW * s) / 2;
-  const oy = (vh - FH * s) / 2;
-  L = { s, ox, oy, vw, vh };
+  const s = Math.min(vw / DESIGN_W, vh / DESIGN_H) || 1;
+  L = { s, ox: 0, oy: 0, vw, vh };
+  FW = vw / s;
+  FH = vh / s;
+  HAND_CX = FW / 2;
+  HAND_MAX_W = Math.min(940, FW - 460);
+  HAND_BASE = FH - 196;
+  DECK = { x: FW - 82, y: FH - 232 };
+  PILE = { x: FW / 2, y: FH / 2 - 26 };
+  SLOT_ROW = { x: FW / 2 - 390, y: FH - 330, w: 780, h: 122 };
   root.style.setProperty('--s', s);
-  root.style.setProperty('--ox', ox + 'px');
-  root.style.setProperty('--oy', oy + 'px');
+  root.style.setProperty('--fw', FW + 'px');
+  root.style.setProperty('--fh', FH + 'px');
   document.body.classList.toggle('portrait', vw < 700 || vh > vw);
   if (drag) {
     drag = null;
+    root.classList.remove('dragging-cards');
     ghostEl.innerHTML = '';
   }
 }
@@ -163,6 +197,14 @@ let takeCache = null;
 let audioOpen = false;
 let audioResumeOnClose = false;
 let pendingFrom = new Map();
+let scoreHistory = []; // per-round score snapshots for the paper arrows
+let scoreHistoryIndex = -1; // -1 = live scores
+let lastDrop = null; // debug: last hand drop decision
+
+function resetScoreHistory() {
+  scoreHistory = [];
+  scoreHistoryIndex = -1;
+}
 
 // Online table session (Rust + WebSocket server). `online.room` is non-null
 // once the server has confirmed our seat (or spectator spot).
@@ -189,6 +231,8 @@ const ONLINE_DEFAULT = {
   pendingJoin: null,
   urlCode: '',
   lastStateKey: '',
+  chat: [],
+  throwPower: 1,
 };
 let online = { ...ONLINE_DEFAULT };
 
@@ -372,6 +416,7 @@ function startMatch(target) {
     return;
   }
   resetNames();
+  resetScoreHistory();
   sound.unlock();
   cancelAllLater();
   paused = false;
@@ -402,6 +447,7 @@ function beginDealUI(flashMsg = '') {
   takeCache = null;
   justSelectedId = null;
   pendingFrom = new Map();
+  scoreHistoryIndex = -1;
   render();
   runDeal();
 }
@@ -531,7 +577,13 @@ function fly(el, from, to, { rot0 = 0, rot1 = 0, arc = 60, dur = 340, done } = {
 }
 
 function seatPos(p) {
-  return p === 1 ? { x: 1384, y: 432 } : p === 2 ? { x: 720, y: 100 } : p === 3 ? { x: 74, y: 432 } : { x: 700, y: 760 };
+  return p === 1
+    ? { x: FW - 56, y: FH / 2 - 18 }
+    : p === 2
+      ? { x: FW / 2, y: 100 }
+      : p === 3
+        ? { x: 74, y: FH / 2 - 18 }
+        : { x: FW / 2 - 20, y: FH - 140 };
 }
 
 function panFor(p) {
@@ -593,14 +645,41 @@ function flyDeal(seat, card, idxInHand) {
   fly(el, DECK, to, { rot0: rnd(-22, 22), rot1: rnd(-28, 28), arc: 44, dur: DEAL_FLIGHT });
 }
 
-function animThrow(p, card, from) {
+// Deterministic scatter for the thrown pile: every card keeps its own offset
+// and rotation, so the pile looks tossed instead of stacked, and redraws never
+// make the cards jump.
+function hash32(str) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function scatterOf(card, fromTop) {
+  const h = hash32(String(card.id));
+  const a = (h % 997) / 997;
+  const b = ((h >>> 10) % 991) / 991;
+  const c = ((h >>> 20) % 983) / 983;
+  const spread = 1 + Math.min(fromTop, 7) * 0.55;
+  return {
+    dx: (a - 0.5) * 46 * spread,
+    dy: (b - 0.5) * 30 * spread,
+    rot: (c - 0.5) * 26 * spread,
+    lift: fromTop * 0.6,
+  };
+}
+
+function animThrow(p, card, from, power = 1) {
   const el = makeFlyFace(card, W_PILE);
   sound.play(panFor(p));
-  fly(el, from, PILE, {
-    rot0: rnd(-22, 22),
-    rot1: rnd(-5, 5),
-    arc: p === 0 ? 70 : 50,
-    dur: 340,
+  const fast = clamp(power, 0.55, 1.9);
+  fly(el, from, { x: PILE.x + rnd(-10, 10), y: PILE.y + rnd(-8, 8) }, {
+    rot0: rnd(-26, 26),
+    rot1: rnd(-14, 14),
+    arc: (p === 0 ? 76 : 52) * fast,
+    dur: Math.round(360 / fast),
     done: () => {
       if (!G || G.hidePile !== card.id) return;
       G.hidePile = null;
@@ -652,7 +731,13 @@ const REACTIONS = [
 let lastReactAt = 0;
 
 function bubblePos(who) {
-  return who === 1 ? { x: 1336, y: 468 } : who === 2 ? { x: 892, y: 74 } : who === 3 ? { x: 252, y: 548 } : { x: 286, y: 46 };
+  return who === 1
+    ? { x: FW - 104, y: FH / 2 + 18 }
+    : who === 2
+      ? { x: FW / 2 + 172, y: 74 }
+      : who === 3
+        ? { x: 252, y: FH / 2 + 98 }
+        : { x: 286, y: 46 };
 }
 
 function showBubble(who, idx) {
@@ -690,6 +775,33 @@ function react(who, idx) {
   const r = REACTIONS[idx % REACTIONS.length];
   sound.reaction(r.snd, panFor(who));
   showBubble(who, idx);
+}
+
+// Red +50 that floats off the seat when a placement is attempted in the centre.
+function penaltyBubble(who, amount = 50) {
+  if (!fxLayer) return;
+  const p = seatPos(who);
+  const el = document.createElement('div');
+  el.className = 'penalty-pop';
+  el.textContent = `+${amount}`;
+  el.style.left = p.x + 'px';
+  el.style.top = p.y + 'px';
+  fxLayer.appendChild(el);
+  try {
+    const anim = el.animate(
+      [
+        { transform: 'translate(-50%,-50%) scale(.6)', opacity: 0 },
+        { transform: 'translate(-50%,-58%) scale(1.12)', opacity: 1, offset: 0.2 },
+        { transform: 'translate(-50%,-90%) scale(1)', opacity: 1, offset: 0.68 },
+        { transform: 'translate(-50%,-130%) scale(.94)', opacity: 0 },
+      ],
+      { duration: 1150, easing: 'ease-out' }
+    );
+    anim.onfinish = () => el.remove();
+    setTimeout(() => el.remove(), 1300);
+  } catch {
+    setTimeout(() => el.remove(), 900);
+  }
 }
 
 function botReact(seats, idx, chance = 0.6) {
@@ -775,11 +887,11 @@ function announceTurn(flash = '') {
   scheduleBotTurn();
 }
 
-function finishThrowUI(res, p, from, flash) {
+function finishThrowUI(res, p, from, flash, power = 1) {
   adopt(res.state);
   G.hidePile = res.card.id;
   G.flash = '';
-  animThrow(p, res.card, from);
+  animThrow(p, res.card, from, power);
   if (res.closed) {
     // Let the closing card land on the pile before the result card appears.
     const g = G;
@@ -804,6 +916,7 @@ function roundOverUI() {
   }
   pending = [];
   selected.clear();
+  recordScoreHistory();
   // Bots hand out their leftover Jokers with the local bot policy.
   let guard = 0;
   while (G && G.jokerPlan && G.winner !== 0 && guard++ < 8) {
@@ -1046,28 +1159,6 @@ function describeGroups(groups = []) {
     .join(' + ');
 }
 
-// Label above the Tapis staging zone: shows the groups being selected or staged.
-function stageLabel() {
-  if (pending.length) {
-    const ev = evaluateStage(G, 0, pending);
-    const summary = describeGroups(ev.groups);
-    return summary
-      ? `Staged · ${summary}`
-      : `Staged · ${pending.length} card${pending.length === 1 ? '' : 's'} · not a meld`;
-  }
-  if (selected.size) {
-    const ev = evaluateStage(G, 0, [...selected]);
-    if (ev.meldValid) return `Selected · ${describeGroups(ev.groups)} · drop on Tapis`;
-    return `Selected · ${selected.size} card${selected.size === 1 ? '' : 's'} · not a meld`;
-  }
-  if (G.farchaOption && G.farchaOption.seat === 0 && (!G.drawn || G.farchaOption.viaTake)) {
-    return 'Farcha · drop any card here to lay melds';
-  }
-  if (G.farchaLaid) return 'Your melds · drag your closing card to the thrown pile';
-  if (G.opened[0] && meldEntries(0).length) return 'Your melds · add to any meld';
-  return G.opened[0] ? 'Drop melds here to lay them' : 'Drop a meld here to open';
-}
-
 function humanDraw() {
   if (!humanTurnReady()) return;
   if (onlineMode()) {
@@ -1121,9 +1212,10 @@ function takeLatestCard() {
   enterFrom = new Map();
 }
 
-function humanThrow(card, auto = false, src = null) {
+function humanThrow(card, auto = false, src = null, power = 1) {
   if (humanTurnReady() && card && onlineMode()) {
     if (online.spectator) return;
+    online.throwPower = power;
     sendAction('throw', { cardId: card.id });
     return;
   }
@@ -1136,11 +1228,12 @@ function humanThrow(card, auto = false, src = null) {
   const flash = auto
     ? `Time is up: you threw ${cardName(res.card)}.${res.deuxieme ? ' Deuxième!' : ''}`
     : `You threw ${cardName(res.card)}.${res.deuxieme ? ' Deuxième!' : ''}`;
-  finishThrowUI(res, 0, from, flash);
+  finishThrowUI(res, 0, from, flash, power);
 }
 
 function toggleSelect(card) {
-  if (!humanTurnReady()) return;
+  if (!G || paused || G.phase !== 'play' || G.over || G.showResult || G.jokerPlan) return;
+  if (onlineMode() && online.spectator) return;
   if (selected.has(card.id)) {
     selected.delete(card.id);
     justSelectedId = null;
@@ -1154,9 +1247,18 @@ function toggleSelect(card) {
 
 function afterStage(res) {
   if (res.action === 'farcha') {
-    sound.farcha();
-    botReact([1, 2, 3], 2, 0.8);
-    G.msg = `Farcha! Melds laid: ${describeGroups(res.groups)}. Drag your closing card (${cardName(res.closingCard)}) to the thrown pile.`;
+    if (res.complete === false) {
+      sound.meld();
+      G.msg = `Farcha melds laid: ${describeGroups(res.groups)}. ${
+        (res.remainingGroups || []).length
+          ? `${res.remainingGroups.length} meld${res.remainingGroups.length === 1 ? '' : 's'} still to lay.`
+          : ''
+      }`;
+    } else {
+      sound.farcha();
+      botReact([1, 2, 3], 2, 0.8);
+      G.msg = `Farcha! Melds laid: ${describeGroups(res.groups)}. Throw your closing card (${cardName(res.closingCard)}).`;
+    }
   } else if (res.action === 'man3a') {
     sound.man3a();
     botReact([1, 2, 3], 2, 0.75);
@@ -1164,7 +1266,7 @@ function afterStage(res) {
   } else {
     sound.meld();
     botReact([1, 2, 3], Math.random() < 0.5 ? 0 : 4, 0.5);
-    G.msg = `Melds laid: ${describeGroups(res.groups)}. Drag a card to the thrown pile to throw.`;
+    G.msg = `Melds laid: ${describeGroups(res.groups)}.`;
   }
   render();
 }
@@ -1180,14 +1282,16 @@ function stageCards(cards, origin = null) {
   const singleOrigin = origin && add.length === 1 ? origin : null;
   for (const c of add) origins.set(c.id, singleOrigin || cardSource(c.id));
 
-  // Farcha: any card dragged to the Tapis lays all Farcha melds (also after
-  // taking the latest thrown card for Farcha, where the hand has 15 cards).
-  if (G.farchaOption && G.farchaOption.seat === 0 && (!G.drawn || G.farchaOption.viaTake)) {
+  // Farcha: the engine decides whether the selection lays Farcha melds,
+  // falls through to a normal opening, or is refused. A single dragged card
+  // lays the whole remaining plan; whole melds can be laid partially.
+  if (G.farchaOption && G.farchaOption.seat === 0) {
+    const ids = [...pending, ...add.map((c) => c.id)];
     if (onlineMode()) {
-      sendAction('stage', { ids: [add[0].id] });
+      sendAction('stage', { ids });
       return;
     }
-    const res = stageMeld(G, 0, [add[0].id]);
+    const res = stageMeld(G, 0, ids);
     if (!res.ok) return actionError(res);
     adopt(res.state);
     pending = [];
@@ -1273,22 +1377,25 @@ function applyHandOrder() {
 }
 
 function tryReorder(e) {
+  if (!drag || drag.kind !== 'hand') return;
   const f = toFrame(e.clientX, e.clientY);
-  if (f.y < 650) return;
+  if (f.y < HAND_BASE - 20) return;
   const vis = visibleHand().slice();
-  const cur = vis.indexOf(drag.card);
-  if (cur < 0) return;
+  const inBlock = (c) => drag.cards.some((x) => x.id === c.id);
+  const block = vis.filter(inBlock);
+  if (!block.length) return;
+  const rest = vis.filter((c) => !inBlock(c));
   const { step, start } = handSlotInfo(vis.length);
   const right = start + (vis.length - 1) * step + W_HAND;
-  if (f.x < start - 60 || f.x > right + 60) return;
-  const idx = clamp(Math.round((f.x - (start + W_HAND / 2)) / step), 0, vis.length - 1);
-  if (idx === cur) return;
-  vis.splice(cur, 1);
-  vis.splice(idx, 0, drag.card);
-  G.hands[0] = [...vis, ...G.hands[0].filter((c) => pending.includes(c.id))];
+  if (f.x < start - 90 || f.x > right + 90) return;
+  const idx = clamp(Math.round((f.x - (start + W_HAND / 2)) / step), 0, rest.length);
+  const order = [...rest.slice(0, idx), ...block, ...rest.slice(idx)];
+  const pendingCards = G.hands[0].filter((c) => pending.includes(c.id));
+  const next = [...order, ...pendingCards];
+  if (next.every((c, i) => G.hands[0][i] && G.hands[0][i].id === c.id)) return;
+  G.hands[0] = next;
   drag.reordered = true;
   applyHandOrder();
-  sound.pick();
 }
 
 function zoneAt(x, y) {
@@ -1309,11 +1416,50 @@ function zoneAt(x, y) {
   return best;
 }
 
+function inCenterArea(f) {
+  return Math.abs(f.x - PILE.x) < 262 && Math.abs(f.y - PILE.y) < 182;
+}
+
+// True only when the dropped cards are a real placement: they form a meld or
+// at least one of them fits a meld already on the table.
+function centerPlacementAttempt(cards) {
+  if (!G || !cards || !cards.length) return false;
+  if (cards.length > 1) {
+    const ev = evaluateStage(G, 0, cards.map((c) => c.id));
+    if (ev.meldValid) return true;
+  }
+  return cards.some((card) => G.melds.some((m) => scoreMeld([...m.cards, card]) > 0));
+}
+
+function nearDeck(f) {
+  return Math.hypot(f.x - DECK.x, f.y - DECK.y) < 210;
+}
+
+// The centre is for throwing only. A placement attempt is refused, the cards
+// stay in hand and the seat takes an immediate, repeatable +50.
+function centerPenaltyAction() {
+  sound.error();
+  if (onlineMode()) {
+    render();
+    sendAction('centerPenalty');
+    return;
+  }
+  const res = centerPenalty(G, 0);
+  if (!res.ok) {
+    render();
+    return actionError(res);
+  }
+  adopt(res.state);
+  penaltyBubble(0, res.penalty);
+  render();
+}
+
 function cancelDrag() {
   if (!drag) return;
   if (drag.hot) drag.hot.classList.remove('drop-hot');
   drag.el.classList.remove('dragging-card');
   drag = null;
+  root.classList.remove('dragging-cards');
   ghostEl.innerHTML = '';
 }
 
@@ -1356,10 +1502,13 @@ function onPointerDown(e) {
     finishDeal();
     return;
   }
-  if (G.phase !== 'play' || G.over || drag || G.turn !== 0) return;
+  if (G.phase !== 'play' || G.over || drag) return;
   const el = e.target.closest('[data-drag]');
   if (!el) return;
   const kind = el.dataset.drag;
+  // Hand cards can always be picked up, reordered and multi-selected, even
+  // while another seat is playing; only rule actions require your turn.
+  if (G.turn !== 0 && kind !== 'hand' && kind !== 'pending') return;
   let card = null;
   let cards = [];
   if (kind === 'stock') {
@@ -1403,8 +1552,15 @@ function onPointerDown(e) {
     src: toFrame(r.left + r.width / 2, r.top + r.height / 2),
     reordered: false,
     wasSelected: card ? selected.has(card.id) : false,
+    lastX: e.clientX,
+    lastY: e.clientY,
+    lastT: performance.now(),
+    vx: 0,
+    vy: 0,
+    power: 1,
   };
   el.classList.add('dragging-card');
+  root.classList.add('dragging-cards');
   buildGhost();
   moveGhost(e);
 }
@@ -1412,8 +1568,18 @@ function onPointerDown(e) {
 window.addEventListener('pointermove', (e) => {
   if (!drag) return;
   if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 5) drag.moved = true;
+  const now = performance.now();
+  const dt = Math.max(1, now - drag.lastT);
+  const ivx = (e.clientX - drag.lastX) / dt;
+  const ivy = (e.clientY - drag.lastY) / dt;
+  drag.vx = drag.vx * 0.6 + ivx * 0.4;
+  drag.vy = drag.vy * 0.6 + ivy * 0.4;
+  drag.power = clamp(Math.hypot(drag.vx, drag.vy) * 1.6 + 0.65, 0.6, 1.9);
+  drag.lastX = e.clientX;
+  drag.lastY = e.clientY;
+  drag.lastT = now;
   moveGhost(e);
-  if (drag.moved && drag.kind === 'hand' && drag.cards.length === 1) tryReorder(e);
+  if (drag.moved && drag.kind === 'hand') tryReorder(e);
   setHot(zoneAt(e.clientX, e.clientY));
 });
 
@@ -1421,6 +1587,7 @@ window.addEventListener('pointerup', (e) => {
   if (!drag) return;
   const d = drag;
   drag = null;
+  root.classList.remove('dragging-cards');
   if (d.hot) d.hot.classList.remove('drop-hot');
   d.el.classList.remove('dragging-card');
   ghostEl.innerHTML = '';
@@ -1442,7 +1609,41 @@ window.addEventListener('pointerup', (e) => {
 
   const zone = zoneAt(e.clientX, e.clientY);
   const zname = zone ? zone.dataset.zone : null;
+  const f = toFrame(e.clientX, e.clientY);
+  const power = d.power || 1;
+  if (d.kind === 'hand') {
+    lastDrop = {
+      zname, fx: +f.x.toFixed(1), fy: +f.y.toFixed(1), ids: d.cards.map((c) => c.id),
+      ready: humanTurnReady(), multi: d.cards.length > 1, center: inCenterArea(f),
+      placement: centerPlacementAttempt(d.cards), melds: G.melds.map((m) => m.cards.map((c) => c.id)),
+      turn: G.turn,
+    };
+  }
   if (d.kind === 'hand' && !d.wasSelected && selected.size) selected.clear();
+
+  // Dropping cards in the middle as a placement is refused (+50) only when
+  // those cards really belong on a meld. A plain throw in the centre is just
+  // a throw, and with no meld able to take the card there is never a penalty.
+  if (d.kind === 'hand' && humanTurnReady()) {
+    const multi = d.cards.length > 1;
+    const centerDrop =
+      zname !== 'stage' && zname !== 'meld' && zname !== 'hand' && zname !== 'pile' && inCenterArea(f);
+    const pileMulti = zname === 'pile' && multi;
+    if ((centerDrop || pileMulti) && centerPlacementAttempt(d.cards)) {
+      selected.clear();
+      centerPenaltyAction();
+      return;
+    }
+    if (centerDrop && !multi) {
+      humanThrow(d.card, false, d.src, power);
+      return;
+    }
+    if (centerDrop || pileMulti) {
+      selected.clear();
+      render();
+      return;
+    }
+  }
 
   if (d.kind === 'pending') {
     if (zname === 'hand') {
@@ -1452,25 +1653,26 @@ window.addEventListener('pointerup', (e) => {
       enterDelay.set(d.card.id, 0);
       enterFrom.set(d.card.id, src);
       sound.deselect();
-      G.msg = 'Card returned to your hand.';
       render();
       enterIds = new Set();
       enterDelay = new Map();
       enterFrom = new Map();
     } else if (zname === 'meld') addCardsToMeld([d.card], +zone.dataset.meld);
-    else if (zname === 'pile') {
+    else if (zname === 'pile' || (zname === null && nearDeck(f))) {
       pending = pending.filter((id) => id !== d.card.id);
-      humanThrow(d.card, false, d.src);
+      humanThrow(d.card, false, d.src, power);
+    } else {
+      render();
     }
     return;
   }
 
-  if (zname === 'pile') humanThrow(d.card, false, d.src);
-  else if (zname === 'stage') stageCards(d.cards, toFrame(e.clientX, e.clientY));
+  if (zname === 'pile') humanThrow(d.card, false, d.src, power);
+  else if (zname === 'stage') stageCards(d.cards, f);
   else if (zname === 'meld') addCardsToMeld(d.cards, +zone.dataset.meld);
+  else if (zname === null && nearDeck(f)) humanThrow(d.card, false, d.src, power);
   else if (zname === 'hand' || d.reordered) {
     selected.clear();
-    G.msg = 'Hand order saved.';
     render();
   }
 });
@@ -1481,6 +1683,7 @@ window.addEventListener('pointercancel', () => {
   drag.el.classList.remove('dragging-card');
   ghostEl.innerHTML = '';
   drag = null;
+  root.classList.remove('dragging-cards');
 });
 
 // ---------- Bots ----------
@@ -1555,29 +1758,19 @@ function syncFullscreenButtons() {
   }
 }
 
-function topFactsHTML() {
-  const facts = G
-    ? [
-        ['Target', G.goal],
-        ['Round', G.round],
-        ...(online.room ? [['Table', escapeHTML(online.room.code)]] : []),
-      ]
-    : [
-        ['Players', 4],
-        ['Cards', 108],
-      ];
+function controlsHTML() {
   const mSnap = music.snapshot();
-  return `<div class="topfacts">
+  return `<div class="table-controls">
     <button class="sndbtn ${sound.enabled ? '' : 'off'}" data-action="sound" title="${sound.enabled ? 'Sound on' : 'Sound off'}" aria-label="${sound.enabled ? 'Sound on. Turn sound off' : 'Sound off. Turn sound on'}">${SOUND_ON}${SOUND_OFF}</button>
     <button class="sndbtn musicbtn ${!mSnap.musicOn && !mSnap.ambienceOn ? 'is-off' : ''}" data-action="audio-panel" title="Music &amp; sound" aria-label="Music and sound" aria-haspopup="dialog" aria-expanded="${audioOpen}">${MUSIC_ICON}</button>
     <button class="sndbtn fsbtn ${isFullscreen() ? 'is-on' : ''}" data-action="fullscreen" title="${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}" aria-label="${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}" aria-pressed="${isFullscreen()}">${FS_ENTER_ICON}${FS_EXIT_ICON}</button>
-    ${G ? `<button class="menubtn" data-action="pause" title="Pause (Esc)" aria-label="Pause menu" aria-haspopup="dialog">${MENU_ICON}<span>Menu</span></button>` : ''}
-    ${facts.map(([k, v]) => `<div class="fact">${k}<b>${v}</b></div>`).join('')}
+    ${G ? `<button class="sndbtn menubtn" data-action="pause" title="Pause (Esc)" aria-label="Pause menu" aria-haspopup="dialog">${MENU_ICON}</button>` : ''}
   </div>`;
 }
 
 function countFor(i) {
-  if (i !== 0 && G.handCounts && G.handCounts[i] != null) return G.handCounts[i];
+  const spectator = onlineMode() && online.spectator;
+  if ((i !== 0 || spectator) && G.handCounts && G.handCounts[i] != null) return G.handCounts[i];
   if (G.deal) return Math.min(G.shown[i] || 0, G.hands[i].length);
   return G.hands[i].length;
 }
@@ -1592,35 +1785,26 @@ function chipHTML(i) {
   const playing = G.phase === 'play';
   const active = G.turn === i && !G.over && !G.showResult && !G.jokerPlan;
   const cls = i === 1 ? 'seat1' : i === 2 ? 'seat2' : 'seat3';
-  const tags = [];
-  if (i === G.dealer) tags.push('El Jarey');
-  if (G.opened[i]) tags.push('Opened');
-  if (active && playing && !G.deal) tags.push('Playing');
-  const marks = '✕'.repeat(xMarks(G.scores[i]));
-  return `<div class="chip ${cls} ${active && playing ? 'active' : ''}">
+  const n = countFor(i);
+  return `<div class="chip ${cls} ${active && playing ? 'active' : ''}" data-seat="${i}">
     <div class="avatar">${escapeHTML(NAMES[i][0] || '?')}</div>
     <div class="chip-txt">
       <div class="chip-name">${escapeHTML(NAMES[i])}</div>
-      <div class="chip-meta">${countFor(i)} cards · ${G.scores[i]} pts ${marks}</div>
-      ${tags.length ? `<span class="chip-pill">${tags.join(' · ')}</span>` : ''}
+      <span class="chip-count">${n} card${n === 1 ? '' : 's'}</span>
     </div>
   </div>`;
 }
 
 function youChipHTML() {
   const playing = G.phase === 'play';
+  const watching = onlineMode() && online.spectator;
   const active = G.turn === 0 && !G.over && !G.showResult && !G.jokerPlan;
-  const tags = [];
-  if (active && playing && !G.deal) tags.push('Playing');
-  if (G.dealer === 0) tags.push('El Jarey');
-  if (G.opened[0]) tags.push('Opened');
-  const marks = '✕'.repeat(xMarks(G.scores[0]));
-  return `<div class="chip you ${active && playing ? 'active' : ''}">
+  const n = countFor(0);
+  return `<div class="chip you ${watching ? 'watching' : ''} ${active && playing ? 'active' : ''}">
     <div class="avatar">${escapeHTML((NAMES[0] || 'Y')[0])}</div>
     <div class="chip-txt">
       <div class="chip-name">${escapeHTML(NAMES[0] || 'You')}</div>
-      <div class="chip-meta">${countFor(0)} cards · ${G.scores[0]} pts ${marks}</div>
-      ${tags.length ? `<span class="chip-pill">${tags.join(' · ')}</span>` : ''}
+      <span class="chip-count">${n} card${n === 1 ? '' : 's'}</span>
     </div>
   </div>`;
 }
@@ -1633,18 +1817,20 @@ function reactBarHTML() {
 
 function fanHTML(seat) {
   const n = countFor(seat);
+  const w = seat === 2 ? 78 : 82;
+  const h = w * CARD_R;
   const cfg =
     seat === 2
-      ? { px: 720, py: 70, w: 42, h: 72, base: 0 }
+      ? { px: FW / 2, py: 46, base: 0 }
       : seat === 3
-        ? { px: 54, py: 408, w: 44, h: 76, base: -90 }
-        : { px: 1386, py: 408, w: 44, h: 76, base: 90 };
-  const d = 4.2;
+        ? { px: 54, py: FH / 2 - 30, base: -90 }
+        : { px: FW - 54, py: FH / 2 - 30, base: 90 };
+  const d = 3.6;
   let out = '';
   for (let i = 0; i < n; i++) {
     const k = i - (n - 1) / 2;
     const ang = cfg.base + k * d;
-    out += `<div class="fan-card" style="left:${cfg.px - cfg.w / 2}px;top:${cfg.py}px;width:${cfg.w}px;height:${cfg.h}px;transform:rotate(${ang.toFixed(1)}deg);z-index:${25 + i}"></div>`;
+    out += `<div class="fan-card" style="left:${cfg.px - w / 2}px;top:${cfg.py}px;width:${w}px;height:${h.toFixed(1)}px;transform:rotate(${ang.toFixed(1)}deg);z-index:${25 + i}"></div>`;
   }
   return out;
 }
@@ -1657,17 +1843,18 @@ function meldKey(m) {
   return `${m.owner}:${m.cards.map((c) => c.id).join(',')}`;
 }
 
-// One table meld. `opt` lets the tray scale cards down to fit your hand area;
-// felt zones use the shared W_MELD size and squeeze only very long runs.
+// One table meld. `opt` lets a meld slot scale cards down to fit; felt zones
+// use the shared W_MELD size. Cards are always shown in run/set order so a
+// Joker sits inside its run and an Ace only ends a run where the rules allow.
 function meldHTML(m, idx, opt = null) {
   const key = meldKey(m);
   const isNew = !seenMelds.has(key);
   seenMelds.add(key);
   const w = opt ? opt.w : W_MELD;
-  const lap = opt ? opt.lap : 14;
-  const cards = m.cards
+  const lap = opt ? opt.lap : 20;
+  const cards = orderMeldCards(m.cards)
     .map((c, i) => {
-      const lapStyle = opt && i ? `margin-left:-${lap}px;` : '';
+      const lapStyle = i ? `margin-left:-${lap}px;` : '';
       return `<div class="c card3d" style="--i:${i};${lapStyle}${cardStyle(c, w)}"></div>`;
     })
     .join('');
@@ -1678,9 +1865,8 @@ function meldEntries(owner) {
   return G.melds.map((m, idx) => ({ m, idx })).filter((x) => x.m.owner === owner);
 }
 
-// Felt melds for the three opponents, each group kept in front of its seat:
-// Am Salah (top) flanks the timer in two balanced halves; Khalti Zohra sits on
-// the left field and Sinek on the right field. Your melds live in the Tapis tray.
+// Felt melds for the three opponents, each group kept in front of its seat.
+// Your own melds live in the five table slots in front of you.
 function feltMeldsHTML() {
   let out = '';
   const top = meldEntries(2);
@@ -1689,7 +1875,7 @@ function feltMeldsHTML() {
     const right = top.filter((_, i) => i % 2 === 1);
     const half = (list) =>
       list.length
-        ? `<div class="meldhalf"><span class="meldzone-label"><i></i>${escapeHTML(NAMES[2])}</span><div class="meld-list">${list.map((x) => meldHTML(x.m, x.idx)).join('')}</div></div>`
+        ? `<div class="meldhalf"><div class="meld-list">${list.map((x) => meldHTML(x.m, x.idx)).join('')}</div></div>`
         : '<div class="meldhalf"></div>';
     out += `<div class="meldzone owner2" data-owner="2">${half(left)}${half(right)}</div>`;
   }
@@ -1697,59 +1883,56 @@ function feltMeldsHTML() {
     const entries = meldEntries(owner);
     if (!entries.length) continue;
     out += `<div class="meldzone owner${owner} ${owner === 3 ? 'seat-left' : 'seat-right'}" data-owner="${owner}">
-      <span class="meldzone-label"><i></i>${escapeHTML(NAMES[owner])}</span>
       <div class="meld-list">${entries.map((x) => meldHTML(x.m, x.idx)).join('')}</div>
     </div>`;
   }
   return out;
 }
 
-// Your own laid melds, displayed in the Tapis tray in front of you.
-function trayMeldsHTML() {
-  const entries = meldEntries(0);
-  if (!entries.length) return '';
-  const { w, overlap, gap } = pendingLayout(entries.map((x) => x.m.cards), 452, 8, [42, 40, 38, 36, 32, 28, 25]);
-  return `<div class="tray-melds" style="gap:${gap}px">${entries
-    .map((x) => meldHTML(x.m, x.idx, { w, lap: overlap }))
-    .join('')}</div>`;
-}
-
-// Fit groups of cards into a row without overlap overflow.
-function pendingLayout(list, maxWidth = 448, pad = 0, widths = [44, 40, 36, 32, 28, 25]) {
-  for (const w of widths) {
-    for (const ratio of [0.36, 0.44, 0.52]) {
-      const overlap = Math.min(w - 8, Math.max(8, Math.round(w * ratio)));
-      const gap = w >= 34 ? 8 : 6;
-      const content =
-        list.reduce((sum, g) => sum + w + (g.length - 1) * (w - overlap), 0) +
-        Math.max(0, list.length - 1) * gap +
-        pad * list.length;
-      if (content <= maxWidth) return { w, overlap, gap };
-    }
-  }
-  return { w: 25, overlap: 13, gap: 5 };
-}
-
-// Staged cards, shown in their meld groups (runs and sets) with a gap between groups.
-function pendingRowHTML() {
-  if (!pending.length) return '';
+// Staged cards, grouped into the melds the engine sees.
+function pendingGroups() {
+  if (!pending.length) return [];
   const ev = evaluateStage(G, 0, pending);
   const groups = ev.groups && ev.groups.length ? ev.groups : [];
   const shown = new Set(groups.flat().map((c) => c.id));
   const rest = G.hands[0].filter((c) => pending.includes(c.id) && !shown.has(c.id));
   const list = rest.length ? [...groups, rest] : groups;
-  const { w, overlap, gap } = pendingLayout(list);
-  return list
-    .map(
-      (group, gi) =>
-        `<div class="pending-group"${gi ? ` style="margin-left:${gap}px"` : ''}>${group
-          .map(
-            (c, i) =>
-              `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${i ? `margin-left:-${overlap}px;` : ''}${cardStyle(c, w)}"></div>`
-          )
+  return list.map((g) => orderMeldCards(g));
+}
+
+// Five invisible drop rectangles in front of you. They hold your laid melds
+// and any cards staged for a meld, and each one accepts a drop.
+function meldslotsHTML() {
+  if (online.spectator) return '';
+  const items = [
+    ...meldEntries(0).map((x) => ({ kind: 'meld', ...x })),
+    ...pendingGroups().map((group) => ({ kind: 'pending', group })),
+  ];
+  const buckets = Array.from({ length: SLOT_COUNT }, () => []);
+  items.forEach((item, i) => buckets[i % SLOT_COUNT].push(item));
+  let out = '';
+  for (let i = 0; i < SLOT_COUNT; i++) {
+    const list = buckets[i];
+    const many = list.length > 1;
+    const w = many ? 36 : 44;
+    const lap = many ? 16 : 20;
+    const body = list.length
+      ? `<div class="slot-stack">${list
+          .map((item) => {
+            if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
+            return `<div class="pending-group">${item.group
+              .map(
+                (c, j) =>
+                  `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
+              )
+              .join('')}</div>`;
+          })
           .join('')}</div>`
-    )
-    .join('');
+      : '';
+    const x = SLOT_ROW.x + i * (SLOT_W + SLOT_GAP);
+    out += `<div class="zone meldslot ${list.length ? 'has-item' : ''}" data-zone="stage" data-slot="${i}" style="left:${x}px;top:${SLOT_ROW.y}px;width:${SLOT_W}px;height:${SLOT_ROW.h}px">${body}</div>`;
+  }
+  return out;
 }
 
 function handHTML() {
@@ -1776,34 +1959,58 @@ function handHTML() {
 }
 
 function pileHTML() {
-  const top = G.pile[G.pile.length - 1];
-  if (!top && !G.pile.length) return '';
-  const hidden = top && G.hidePile === top.id;
-  const show = hidden ? G.pile[G.pile.length - 2] : top;
+  if (!G.pile.length) return '';
   const h = W_PILE * CARD_R;
   const left = PILE.x - W_PILE / 2;
   const topY = PILE.y - h / 2;
-  let out = `<div class="pilebase" style="left:${left}px;top:${(topY + 3).toFixed(1)}px;width:${W_PILE}px;height:${h.toFixed(1)}px"></div>`;
-  if (show && !(hidden && !show)) {
-    out += `<div class="pilecard c card3d ${!hidden && G.landPile ? 'land' : ''}" style="left:${left}px;top:${topY.toFixed(1)}px;${cardStyle(show, W_PILE)}"></div>`;
-  }
+  const shown = G.pile.slice(-7);
+  let out = `<div class="pilebase" style="left:${left}px;top:${(topY + 4).toFixed(1)}px;width:${W_PILE}px;height:${h.toFixed(1)}px"></div>`;
+  shown.forEach((card, i) => {
+    const fromTop = shown.length - 1 - i;
+    if (G.hidePile === card.id && fromTop === 0) return;
+    const sc = scatterOf(card, fromTop);
+    const land = fromTop === 0 && G.landPile ? 'land' : '';
+    out += `<div class="pilecard c card3d ${land}" style="left:${(left + sc.dx).toFixed(1)}px;top:${(topY + sc.dy + sc.lift).toFixed(1)}px;z-index:${17 + i};transform:rotate(${sc.rot.toFixed(1)}deg);${cardStyle(card, W_PILE)}"></div>`;
+  });
   return out;
 }
 
-function clockLabel() {
-  if (paused) return onlineMode() ? 'Menu open' : 'Paused';
-  if (G.phase === 'dealing') return 'Dealing';
-  if (G.over || G.showResult || G.jokerPlan) return 'Round over';
-  if (G.phase === 'frich') return 'Frich vote';
-  return G.turn === 0 ? 'Your turn' : `${escapeHTML(NAMES[G.turn])}'s turn`;
+function recordScoreHistory() {
+  if (!G || !Array.isArray(G.scores)) return;
+  const entry = {
+    round: G.round,
+    scores: [...G.scores],
+    add: Array.isArray(G.add) ? [...G.add] : [0, 0, 0, 0],
+  };
+  const last = scoreHistory[scoreHistory.length - 1];
+  if (last && last.round === entry.round) {
+    if (last.scores.join(',') === entry.scores.join(',')) return;
+    scoreHistory[scoreHistory.length - 1] = entry;
+  } else {
+    scoreHistory.push(entry);
+  }
+  scoreHistoryIndex = -1;
 }
 
 function scoresHTML() {
-  const rows = NAMES.map(
-    (n, i) =>
-      `<div class="row ${G.turn === i && !G.over && !G.showResult ? 'active' : ''}"><span>${escapeHTML(n)}</span><span>${G.scores[i]} ${'✕'.repeat(xMarks(G.scores[i]))}</span></div>`
-  ).join('');
-  return `<div class="scores-paper"><h3>Scores</h3>${rows}</div>`;
+  const total = scoreHistory.length;
+  const snap = scoreHistoryIndex >= 0 && scoreHistoryIndex < total ? scoreHistory[scoreHistoryIndex] : null;
+  const scores = snap ? snap.scores : G.scores;
+  const rows = NAMES.map((n, i) => {
+    const active = !snap && G.turn === i && !G.over && !G.showResult;
+    const delta = snap && snap.add && snap.add[i] ? snap.add[i] : 0;
+    const base = snap ? scores[i] - delta : scores[i];
+    const deltaTag = delta ? `<em>+${delta}</em>` : '';
+    return `<div class="row ${active ? 'active' : ''}"><span>${escapeHTML(n)}</span><span>${base}${deltaTag} ${'✕'.repeat(xMarks(scores[i]))}</span></div>`;
+  }).join('');
+  return `<div class="scores-paper">
+    <div class="scores-head">
+      <button class="score-arrow" data-action="score-prev" ${total ? '' : 'disabled'} aria-label="Previous round scores">‹</button>
+      <h3>Scores${snap ? `<small>Round ${snap.round}</small>` : ''}</h3>
+      <button class="score-arrow" data-action="score-next" ${scoreHistoryIndex >= 0 ? '' : 'disabled'} aria-label="${scoreHistoryIndex >= 0 && scoreHistoryIndex < total - 1 ? 'Next round scores' : 'Back to live scores'}">›</button>
+    </div>
+    ${rows}
+  </div>`;
 }
 
 function counterHTML() {
@@ -1815,34 +2022,30 @@ function counterHTML() {
   let sub;
   let frac = 0;
   let ready = false;
-  const farchaReady = !!(
-    G.farchaOption &&
-    G.farchaOption.seat === 0 &&
-    !G.farchaLaid &&
-    (!G.drawn || G.farchaOption.viaTake)
-  );
+  const farchaReady = !!(G.farchaOption && G.farchaOption.seat === 0 && !G.farchaLaid);
   if (farchaReady && !info.count) {
     lbl = 'Farcha <b>ready</b>';
     big = 'Close';
-    sub = 'drop any card on the Tapis to lay melds';
+    sub = 'drop a meld card to lay it';
     frac = 1;
     ready = true;
   } else if (G.farchaLaid) {
+    const rem = G.farchaOption && G.farchaOption.seat === 0 && Array.isArray(G.farchaOption.groups) ? G.farchaOption.groups.length : 0;
     lbl = 'Farcha <b>laid</b>';
-    big = 'Close';
-    sub = 'drag your closing card to the thrown pile';
+    big = rem ? 'Lay' : 'Close';
+    sub = rem ? `${rem} meld${rem === 1 ? '' : 's'} still to lay` : 'throw your closing card';
     frac = 1;
     ready = true;
   } else if (G.opened[0]) {
     lbl = 'Man3a <b>done</b>';
     if (info.valid) {
       big = `+${info.value}`;
-      sub = info.leavesOne ? `${groups} · drop on Tapis` : 'keep a card in hand';
+      sub = info.leavesOne ? `${groups} · drop on a slot` : 'keep a card in hand';
       frac = 1;
       ready = info.ready;
     } else {
       big = 'Open';
-      sub = 'drop melds on the Tapis';
+      sub = 'drop melds on a slot';
     }
   } else if (!info.count) {
     lbl = 'Man3a <b>71</b>';
@@ -1851,7 +2054,7 @@ function counterHTML() {
   } else if (info.valid && info.value >= need) {
     lbl = `Man3a <b>${need}</b>`;
     big = 'Ready';
-    sub = info.leavesOne ? `${groups} · ${info.value} pts · drop on Tapis` : 'keep a card in hand';
+    sub = info.leavesOne ? `${groups} · ${info.value} pts` : 'keep a card in hand';
     frac = 1;
     ready = info.ready;
   } else if (info.valid) {
@@ -1870,7 +2073,7 @@ function counterHTML() {
     big = `${need}<small>to go</small>`;
     sub = `${info.count} card${info.count === 1 ? '' : 's'} · not a meld`;
   }
-  return `<div class="counter ${ready ? 'ready' : ''}">
+  return `<div class="counter ${ready ? 'ready' : ''}" style="left:${(FW - 236).toFixed(0)}px;top:14px">
     <div class="mc-lbl">${lbl}</div>
     <div class="mc-big">${big}</div>
     <div class="mc-bar"><i style="width:${(clamp(frac, 0, 1) * 100).toFixed(0)}%"></i></div>
@@ -1878,41 +2081,17 @@ function counterHTML() {
   </div>`;
 }
 
-function takeButtonHTML() {
-  if (!G || !humanTurnReady()) return '';
-  const offer = takeOffer();
-  if (!offer) return '';
-  const farcha = offer.canFarcha;
-  return `<button class="takebtn" data-action="take-pile" aria-label="${farcha ? `Take the latest thrown card ${cardName(offer.card)} to declare Farcha` : `Take the latest thrown card ${cardName(offer.card)} to open Man3a`}" title="${farcha ? 'Take the latest thrown card to declare Farcha' : 'Take the latest thrown card to open Man3a'}">
-    <span>${farcha ? 'Take to Farcha' : 'Take to open'}</span><b>${cardName(offer.card)}</b>
-  </button>`;
-}
 
-function stageZoneHTML() {
-  if (online.spectator) return '';
-  const label = stageLabel();
-  const body = pending.length
-    ? `<div class="pending-row">${pendingRowHTML()}</div>`
-    : trayMeldsHTML();
-  return `<div class="zone stage ${pending.length ? 'has-pending' : ''}" data-zone="stage">
-    <span class="zone-label" title="${escapeHTML(label)}">${label}</span>
-    ${body}
-    ${counterHTML()}
-  </div>`;
-}
 
 function timerHTML() {
   const left = clockLeft();
   const total = G.timerTotal || TURN_SECONDS;
   const frac = Math.max(0, Math.min(1, left / total));
   const hurry = left <= 5 && left > 0 && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult && (!paused || onlineMode());
-  const label = clockLabel();
-  const yours = G.turn === 0 && G.phase === 'play' && !G.over && !paused && !(onlineMode() && online.spectator);
   return `<div class="timer ${hurry ? 'hurry' : ''} ${paused ? 'paused' : ''}" id="clock-panel">
       <svg viewBox="0 0 86 86"><circle class="timer-ring-bg" cx="43" cy="43" r="${RING_R}"/><circle class="timer-ring" id="clock-ring" cx="43" cy="43" r="${RING_R}" stroke-dasharray="${RING_C.toFixed(1)}" stroke-dashoffset="${(RING_C * (1 - frac)).toFixed(1)}"/></svg>
       <span class="timer-num" id="clock-num">${G.phase === 'dealing' && !paused ? '··' : Math.max(0, left)}<small>${G.phase === 'dealing' && !paused ? '' : 's'}</small></span>
-    </div>
-    <div class="turnpill ${yours ? 'yours' : ''}" id="turn-pill">${label}</div>`;
+    </div>`;
 }
 
 function frichHTML() {
@@ -2003,31 +2182,42 @@ function resultHTML() {
   </div>`;
 }
 
+function chatHTML() {
+  if (!online.room) return '';
+  const lines = online.chat
+    .slice(-40)
+    .map((m) => {
+      const mine = !online.spectator && m.seat === 0;
+      const who = m.name || (m.seat < 0 ? 'Guest' : NAMES[m.seat] || 'Guest');
+      return `<div class="chat-line${mine ? ' mine' : ''}"><b>${escapeHTML(who)}</b><span>${escapeHTML(m.text || '')}</span></div>`;
+    })
+    .join('');
+  return `<div class="chat" id="chat-panel">
+    <div class="chat-log" id="chat-log">${lines || '<p class="chat-empty">Table talk…</p>'}</div>
+    <form class="chat-form" data-chat-form>
+      <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="Say something…" aria-label="Chat message">
+      <button type="submit" class="chat-send" aria-label="Send">➤</button>
+    </form>
+  </div>`;
+}
+
 function gameHTML() {
   return `<div class="frame-bg" aria-hidden="true"></div>
-    ${topFactsHTML()}
+    ${controlsHTML()}
     ${chipHTML(1)}${chipHTML(2)}${chipHTML(3)}${youChipHTML()}
     ${reactBarHTML()}
     ${fansHTML()}
     ${feltMeldsHTML()}
     ${timerHTML()}
-    ${takeButtonHTML()}
-    <div class="zone pile ${G.deuxieme ? 'locked' : ''}" data-zone="pile">
-      <span class="zone-label">Thrown · ${G.pile.length}${G.deuxieme ? ' <b class="pile-lock" title="The thrower kept the identical twin: this card cannot be taken">Deuxième</b>' : ''}</span>
-    </div>
+    <div class="zone pile ${G.deuxieme ? 'locked' : ''}" data-zone="pile" data-action="take-pile" title="${G.deuxieme ? 'Deuxième: this card cannot be taken' : 'Thrown pile'}"></div>
     ${pileHTML()}
-    <div class="statpills">
-      <div class="stat">Target<b>${G.goal}</b></div>
-      <div class="stat">Stock<b>${stockLeft()}</b></div>
-      <div class="stat">Round<b>${G.round}</b></div>
-    </div>
-    <div class="msgstrip">${escapeHTML(G.msg || '')}</div>
-    ${stageZoneHTML()}
+    ${meldslotsHTML()}
+    ${counterHTML()}
     <div class="zone hand" data-zone="hand"></div>
     ${handHTML()}
     <div class="deck-stack ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
-    <div class="decklabel">El Carta<b>${stockLeft() <= 0 && G.pile.length && !G.deal ? `Shuffle pile · ${G.pile.length}` : `${stockLeft()} left`}</b></div>
     ${scoresHTML()}
+    ${chatHTML()}
     ${online.spectator ? `<div class="watchbar">Watching table ${escapeHTML(online.room?.code || '')} · <button class="watch-leave" data-action="online-leave">Leave</button></div>` : ''}
     ${G.phase === 'frich' && G.frich && !online.spectator ? frichHTML() : ''}
     ${G.jokerPlan ? jokerHTML() : ''}
@@ -2044,11 +2234,15 @@ const HELP_ROWS = [
   ],
   [
     'Opening (Man3a)',
-    'Lay runs and sets worth at least 71, with a pure run — no Joker — among them. Every new Man3a must beat the last one laid by a single point, and you keep at least one card in hand. If the latest thrown card lets you open Man3a right away, take it from the pile instead of drawing.',
+    'Lay runs and sets worth at least 71, with a pure run — no Joker — among them. Every new Man3a must beat the last one laid by a single point, and you keep at least one card in hand. Drop the cards on one of the five slots in front of you. If the latest thrown card lets you open Man3a right away, take it from the pile instead of drawing.',
   ],
   [
     'Farcha',
-    'Lay your melds, then finish on one ordinary card. Leftover Jokers pay your rivals: +100 to one player, or +50 each if they go to the centre. Before drawing, you may take the latest thrown card instead if it completes your Farcha.',
+    'Farcha closes the round and needs no Man3a first. When your hand can close, lay your melds on your slots — a single dragged card lays the rest of the plan, or lay complete melds one at a time — then throw the closing card. Leftover Jokers pay your rivals: +100 to one player, or +50 each if they go to the centre. Before drawing, you may take the latest thrown card instead if it completes your Farcha.',
+  ],
+  [
+    'The centre',
+    'The middle of the table is for throwing only. If you drop a card or a meld there as a placement, it is refused, comes back to your hand, and you take +50 on the spot. Every attempt costs another +50, and you still have to throw a card to end your turn. Cards go onto melds, never into the centre.',
   ],
   [
     'Deuxième',
@@ -2059,8 +2253,12 @@ const HELP_ROWS = [
     'The Farcha winner scores 0. Opened hands count their Kaf; an unopened hand counts 100. Lowest score leads, and one X marks each 100 points.',
   ],
   [
+    'End of the round',
+    'When a round closes, every player’s leftover cards that fit a table meld are laid off automatically. Those lay-offs stay hidden: a rival’s cards are only shown when they Farcha. Unopened hands still count 100.',
+  ],
+  [
     'At the table',
-    'Drag el carta into your hand; when it runs out, drag it to shuffle the thrown pile into a new el carta. Drag a run or set onto the Tapis to lay it, and drag a card to the thrown pile to end your turn. Every opened player’s melds sit in front of them — drop a card from your hand onto any meld where it fits. If 45 seconds run out, the table draws for you if needed and throws a random normal card. Esc or Menu pauses; fullscreen and the café radio sit in the top bar.',
+    'Drag el carta into your hand; when it runs out, drag it to shuffle the thrown pile. Tap cards to select several, drag to reorder them even while another seat plays, and drag a run or set onto a slot to lay it. Throw by dragging a card to the centre pile or near the deck. In online rooms the chat sits under the scores. If 45 seconds run out, the table draws for you if needed and throws a random normal card. Esc or Menu pauses; fullscreen and the café radio sit in the corner.',
   ],
 ];
 
@@ -2397,7 +2595,7 @@ function closeAudioPanel() {
   focusAfterRenderSelector = paused
     ? '.pause-card [data-action="resume"]'
     : G
-      ? '.topfacts [data-action="audio-panel"]'
+      ? '.table-controls [data-action="audio-panel"]'
       : '.door-panel [data-action="audio-panel"]';
   render();
 }
@@ -2450,6 +2648,7 @@ function goMenu() {
   selected.clear();
   seenMelds = new Set();
   pendingFrom = new Map();
+  resetScoreHistory();
   enterIds = new Set();
   enterDelay = new Map();
   enterFrom = new Map();
@@ -2673,6 +2872,7 @@ function leaveOnline(removeToken = true) {
   } catch {}
   online = { ...ONLINE_DEFAULT, savedName: storedName() };
   resetNames();
+  resetScoreHistory();
   seq++;
   cancelLater(dealTimerId);
   dealTimerId = null;
@@ -2730,6 +2930,20 @@ function onlineSetGoal(goal) {
   render();
 }
 
+function sendChat(text) {
+  const t = String(text || '').trim().slice(0, 240);
+  if (!t) return;
+  if (!online.ws || online.ws.readyState !== WebSocket.OPEN) return;
+  try {
+    online.ws.send(JSON.stringify({ type: 'chat', text: t }));
+  } catch {}
+  const input = document.getElementById('chat-input');
+  if (input) {
+    input.value = '';
+    input.focus({ preventScroll: true });
+  }
+}
+
 function copyText(text, done) {
   const fallback = () => {
     try {
@@ -2756,6 +2970,13 @@ function handleOnlineMessage(msg) {
   if (msg.type === 'lobby') return handleOnlineLobby(msg);
   if (msg.type === 'state') return handleOnlineState(msg);
   if (msg.type === 'spectator') return handleOnlineSpectator(msg);
+  if (msg.type === 'chat') {
+    online.chat.push({ seat: msg.seat, name: msg.name, text: msg.text, ts: msg.ts });
+    if (online.chat.length > 80) online.chat = online.chat.slice(-80);
+    sound.click();
+    render();
+    return;
+  }
   if (msg.type === 'reaction') {
     if (online.room && G) react(msg.seat, msg.idx);
     return;
@@ -2794,6 +3015,7 @@ function handleOnlineLobby(msg) {
   online.error = '';
   online.busy = false;
   online.spectator = r.spectator === true || r.seat === -1;
+  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-80);
   if (r.token) {
     online.token = r.token;
     saveToken(r.code, r.token);
@@ -2822,6 +3044,7 @@ function handleOnlineState(msg) {
   online.error = '';
   online.busy = false;
   online.spectator = false;
+  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-80);
   if (r.token) {
     online.token = r.token;
     saveToken(r.code, r.token);
@@ -2843,6 +3066,7 @@ function handleOnlineSpectator(msg) {
   online.busy = false;
   online.spectator = true;
   online.token = null;
+  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-80);
   ensureUrlRoom(r.code);
   if (!r.started || !msg.state) {
     online.view = 'watch';
@@ -2914,6 +3138,7 @@ function adoptOnlineState(msg) {
     kind === 'newMatch' ||
     (kind === 'frich' && ev && ev.cancelled);
   if (freshDeal || (prev && prev.phase === 'roundOver' && s.phase !== 'roundOver')) seenMelds = new Set();
+  if (freshDeal && s.round === 1) resetScoreHistory();
   const turnChanged = !prev || prev.turn !== s.turn || prev.phase !== s.phase || freshDeal;
   if (turnChanged) {
     pending = [];
@@ -2971,6 +3196,8 @@ function adoptOnlineState(msg) {
   else hidePileId = null;
 
   G = s;
+  if (G.phase === 'roundOver') recordScoreHistory();
+  else scoreHistoryIndex = -1;
   const handIds = new Set(G.hands[0].map((c) => c.id));
   pending = pending.filter((id) => handIds.has(id));
   for (const id of [...selected]) if (!handIds.has(id)) selected.delete(id);
@@ -2986,12 +3213,18 @@ function adoptOnlineState(msg) {
       if (actor !== 0 && actor >= 0) animBotTake(actor, ev.card);
       else sound.take();
     } else if ((kind === 'throw' || kind === 'timeout') && ev.card) {
-      if (flyingFrom) animThrow(actor, ev.card, flyingFrom);
+      if (flyingFrom) animThrow(actor, ev.card, flyingFrom, actor === 0 ? online.throwPower || 1 : 1);
       else sound.play(panFor(actor >= 0 ? actor : 0));
+      online.throwPower = 1;
     } else if (kind === 'stage') {
-      if (ev.action === 'farcha') sound.farcha();
-      else if (ev.action === 'man3a') sound.man3a();
+      if (ev.action === 'farcha') {
+        if (ev.complete === false) sound.meld();
+        else sound.farcha();
+      } else if (ev.action === 'man3a') sound.man3a();
       else sound.meld();
+    } else if (kind === 'centerPenalty') {
+      sound.error();
+      penaltyBubble(actor >= 0 ? actor : 0, ev.penalty || 50);
     } else if (kind === 'farcha') {
       sound.farcha();
     } else if (kind === 'add') {
@@ -3121,7 +3354,7 @@ function animateHandDiff(prev) {
 function capturePendingState() {
   const prev = new Map();
   if (!G || !stage) return prev;
-  for (const el of stage.querySelectorAll('.pending-row .c[data-id]')) {
+  for (const el of stage.querySelectorAll('.pending-group .c[data-id]')) {
     const id = +el.dataset.id;
     const r = el.getBoundingClientRect();
     if (!r.width || !r.height) continue;
@@ -3133,7 +3366,7 @@ function capturePendingState() {
 function animatePendingIn() {
   if (!pendingFrom.size) return;
   if (!reduceMotion() && G) {
-    for (const el of stage.querySelectorAll('.pending-row .c.stage-in[data-id]')) {
+    for (const el of stage.querySelectorAll('.pending-group .c.stage-in[data-id]')) {
       const from = pendingFrom.get(+el.dataset.id);
       if (!from) continue;
       const r = el.getBoundingClientRect();
@@ -3160,7 +3393,7 @@ function animatePendingIn() {
 // added, removed or reflowed.
 function animatePendingDiff(prev) {
   if (!G || reduceMotion() || !prev.size) return;
-  for (const el of stage.querySelectorAll('.pending-row .c[data-id]')) {
+  for (const el of stage.querySelectorAll('.pending-group .c[data-id]')) {
     const id = +el.dataset.id;
     if (pendingFrom.has(id)) continue;
     const fromPos = prev.get(id);
@@ -3183,14 +3416,41 @@ function animatePendingDiff(prev) {
   }
 }
 
+function captureChatInput() {
+  const el = document.getElementById('chat-input');
+  if (!el) return null;
+  const focused = document.activeElement === el;
+  if (!focused && !el.value) return null;
+  return { value: el.value, start: el.selectionStart, end: el.selectionEnd, focused };
+}
+
+function restoreChatInput(saved) {
+  if (!saved) return;
+  const el = document.getElementById('chat-input');
+  if (!el) return;
+  el.value = saved.value;
+  if (!saved.focused) return;
+  el.focus({ preventScroll: true });
+  try {
+    el.setSelectionRange(saved.start, saved.end);
+  } catch {}
+}
+
+function scrollChat() {
+  const log = document.getElementById('chat-log');
+  if (log) log.scrollTop = log.scrollHeight;
+}
+
 function render() {
   const prevHand = captureHandState();
   const prevPending = capturePendingState();
+  const chatFocus = captureChatInput();
   let html;
   if (G) html = gameHTML();
   else if (isOnlineScreen()) html = menuShell(onlinePanelHTML());
   else html = menuHTML();
   stage.innerHTML = html;
+  restoreChatInput(chatFocus);
   if (G) {
     G.landPile = false;
     animateHandDiff(prevHand);
@@ -3199,6 +3459,7 @@ function render() {
   } else {
     pendingFrom.clear();
   }
+  scrollChat();
   syncFullscreenButtons();
   const sel = focusAfterRenderSelector;
   if (sel) {
@@ -3333,13 +3594,27 @@ document.addEventListener('click', (e) => {
     takeLatestCard();
     return;
   }
+  if (a === 'score-prev') {
+    if (!scoreHistory.length) return;
+    sound.click();
+    scoreHistoryIndex = scoreHistoryIndex < 0 ? scoreHistory.length - 1 : Math.max(0, scoreHistoryIndex - 1);
+    render();
+    return;
+  }
+  if (a === 'score-next') {
+    if (scoreHistoryIndex < 0) return;
+    sound.click();
+    scoreHistoryIndex = scoreHistoryIndex < scoreHistory.length - 1 ? scoreHistoryIndex + 1 : -1;
+    render();
+    return;
+  }
   if (a === 'sound') {
     const on = sound.toggle();
     if (on) sound.click();
     if (audioOpen) focusAfterRenderSelector = '.audio-panel [data-action="sound"]';
     else if (paused) focusAfterRenderSelector = '.pause-card [data-action="sound"]';
     else if (!G) focusAfterRenderSelector = '.door-panel [data-action="sound"]';
-    else focusAfterRenderSelector = '.topfacts [data-action="sound"]';
+    else focusAfterRenderSelector = '.table-controls [data-action="sound"]';
     render();
     return;
   }
@@ -3405,9 +3680,26 @@ document.addEventListener('click', (e) => {
   if (a === 'next') return nextRound();
 });
 
+// ---------- Chat (online tables) ----------
+
+document.addEventListener('submit', (e) => {
+  const form = e.target && e.target.closest ? e.target.closest('[data-chat-form]') : null;
+  if (!form) return;
+  e.preventDefault();
+  const input = form.querySelector('#chat-input');
+  sendChat(input ? input.value : '');
+});
+
 // ---------- Keyboard: Esc toggles pause, Tab stays inside the pause dialog ----------
 
 window.addEventListener('keydown', (e) => {
+  if (e.target && e.target.closest && e.target.closest('.chat')) {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.target.blur();
+    }
+    return;
+  }
   if (e.key === 'Enter' && e.target && e.target.closest && e.target.closest('.online-form')) {
     e.preventDefault();
     const btn = e.target.closest('.online-form').querySelector('[data-action="online-connect"]');
@@ -3488,11 +3780,11 @@ window.addEventListener(
 );
 document.addEventListener('fullscreenchange', () => {
   syncFullscreenButtons();
-  layout();
+  relayout();
 });
 document.addEventListener('webkitfullscreenchange', () => {
   syncFullscreenButtons();
-  layout();
+  relayout();
 });
 music.subscribe(syncAudioUI);
 
@@ -3502,10 +3794,11 @@ hero.addEventListener('pointerdown', onPointerDown);
 
 startTicker();
 initOnlineFromUrl();
-render();
 layout();
+render();
 syncFullscreenButtons();
-window.addEventListener('resize', layout);
+window.addEventListener('resize', relayout);
+if (window.ResizeObserver) new ResizeObserver(() => relayout()).observe(hero);
 
 // Small debug handle for local checks in the browser console.
 window.__rami = {
@@ -3524,8 +3817,18 @@ window.__rami = {
   get menuView() {
     return menuView;
   },
+  get lastDrop() {
+    return lastDrop;
+  },
   get timers() {
     return [...pTimers.values()].map((r) => ({ id: r.id, ms: r.ms, elapsed: Date.now() - r.startedAt, remaining: r.remaining }));
+  },
+  get geom() {
+    return { FW, FH, HAND_CX, HAND_BASE, HAND_MAX_W, DECK: { ...DECK }, PILE: { ...PILE }, SLOT_ROW: { ...SLOT_ROW }, L: { ...L } };
+  },
+  zoneNameAt(x, y) {
+    const z = zoneAt(x, y);
+    return z ? z.dataset.zone : null;
   },
   startMatch,
   finishDeal,

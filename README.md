@@ -12,7 +12,7 @@ a small Rust + Axum WebSocket server.
 ├── engine/
 │   ├── rami-engine.js             pure card/meld/solver/Farcha/settlement rules
 │   ├── rami-table.js              pure round/turn adapter (state + intents)
-│   └── rami-engine.test.js        node --test suite (42 tests)
+│   └── rami-engine.test.js        node --test suite (47 tests)
 ├── app/
 │   ├── index.html                 game shell (#hero, #stage, #fx-layer, #ghost-layer)
 │   ├── config.js                  runtime config: wsUrl for online rooms on static hosting
@@ -168,7 +168,7 @@ needed if you want friends to open your `github.io` link.
 ## Tests
 
 ```
-npm test                       # JS engine + adapter: 42 tests
+npm test                       # JS engine + adapter: 47 tests
 npm run test:server            # Rust rules: 16 tests
 ```
 

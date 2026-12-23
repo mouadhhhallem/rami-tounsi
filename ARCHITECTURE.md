@@ -135,8 +135,8 @@ the background cleanup loop once they have been idle for six hours.
 Farcha, settlement, Kaf, X marks) and `server/src/rules/table.rs` ports the stateful
 turn/round adapter (deal, El Jarey first throw, take-latest, Deuxième lock, el-carta
 reshuffle, multi-owner melds/add, Farcha closure, Joker gift plan, match champion).
-`server/src/rules/tests.rs` holds 16 rule tests mirroring the JS suite; `npm test` still
-runs the 42 JS tests.
+`server/src/rules/tests.rs` holds 22 rule tests mirroring the JS suite; `npm test` still
+runs the 47 JS tests.
 
 The server validates every action in `apply_action` and rejects illegal ones with a
 structured `{ "type": "error", "code", "message" }`:
@@ -144,15 +144,21 @@ structured `{ "type": "error", "code", "message" }`:
 - `draw` — draw from el carta (refilling from the thrown pile when empty), once per turn.
 - `take` — take the latest thrown card only when it enables Man3a/Farcha; locked by
   Deuxième when the thrower kept the identical twin.
-- `stage { ids }` — lay a Man3a (>= 71 and > previous Man3a) or Farcha from 14 cards.
+- `stage { ids }` — lay a Man3a (>= 71 and > previous Man3a) or Farcha from 14/15 cards;
+  Farcha melds may be laid partially with the closing card reserved.
 - `add { meldIndex, ids }` — add cards to any player's meld where they fit (opened
   players only).
 - `throw { cardId }` — throw a card (random normal card on the 45-second timeout, after
   drawing if needed; never the smart bot choice).
+- `centerPenalty` — a placement attempted in the centre: cards are refused and the seat
+  takes +50 immediately (repeatable, turn and drawn state kept).
 - `pass` — only valid in the play phase, on your turn, with only Jokers left.
 - `frich { vote }` — round-1 frich vote (unanimous yes cancels the round for a fresh deal).
 - `gift { kind }` — Farcha winner hands leftover Jokers to a seat or to the centre.
 - `nextRound`, `newMatch { goal? }` (host), `reaction { idx }`.
+- `chat { text }` (top-level message, not an action) — seated players and spectators;
+  the server trims it, keeps the last 80 messages and broadcasts it with rotated seats
+  (own messages shown as "You" to seated players).
 
 Timers and bots are driven by tokio tasks with an epoch guard so a stale schedule never
 fires after the state changes: frich timeout, 45 s human turn timeout (`auto_play`),
@@ -171,7 +177,8 @@ builds a fresh object for each recipient and rotates the table so the recipient 
   for every viewer.
 - In `draw` events the drawn card (`event.card`) is stripped for non-actors.
 - Spectators receive `{ "type": "spectator", room, names (real labels), state, now }`
-  with `seat: -1` and every hand and the stock hidden. They cannot send actions.
+  with `seat: -1` and every hand and the stock hidden. They cannot send game actions,
+  but they can chat.
 - `state.now` lets the browser compute a clock offset; `deadline`/`timerTotal` drive the
   countdown and turn highlight.
 
@@ -224,8 +231,8 @@ when the host presses start (2 humans + 2 bots, 3 humans + 1 bot, or 4 humans).
 
 ## 7. Tests
 
-- `npm test` — 42 JS engine/adapter tests.
-- `npm run test:server` — 16 Rust rule tests.
+- `npm test` — 47 JS engine/adapter tests.
+- `npm run test:server` — 22 Rust rule tests.
 - `npm run test:online` (`server/online.test.mjs`, requires the Rust server running on
   4175) — multi-client WebSocket integration: 2 humans + 2 bots with frich and real
   draw/throw turns, 3 humans + 1 bot, 4 humans + 5th as spectator, hand/stock/draw-card

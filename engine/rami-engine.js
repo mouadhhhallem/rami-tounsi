@@ -30,6 +30,7 @@ export const JOKER_CENTRE_BONUS = 50;
 export const MIN_MELD = 3;
 export const MAX_SET = 4; // 4 suits
 export const MAX_RUN = 13;
+export const CENTER_PLACEMENT_PENALTY = 50;
 const NEG = -1e9;
 
 // ---------- Card values ----------
@@ -180,6 +181,71 @@ export function hasPureTrise(groups) {
   return Array.isArray(groups) && groups.some(isPureTrise);
 }
 
+// Display order for a laid meld:
+// - sets are grouped by suit, Jokers after the natural cards;
+// - runs are ordered in their real sequence. The Joker sits exactly in the
+//   missing rank (never after the Ace or at the end of the run), and the Ace
+//   is only ever first (A-2-3) or last (10-J-Q-K-A).
+export function orderMeldCards(cards) {
+  if (!Array.isArray(cards) || cards.length === 0) return [];
+  const naturals = cards.filter((c) => !c.j);
+  const jokers = cards.filter((c) => c.j);
+  if (!naturals.length) return cards.slice();
+  if (naturals.every((c) => c.r === naturals[0].r)) {
+    return [...naturals.slice().sort((a, b) => a.s - b.s), ...jokers];
+  }
+  const L = cards.length;
+  let best = null;
+  for (const aceHigh of [false, true]) {
+    const vals = naturals.map((c) => (aceHigh && c.r === 1 ? 14 : c.r));
+    if (new Set(vals).size !== vals.length) continue;
+    const present = new Set(vals);
+    const lo = Math.min(...vals);
+    const top = Math.max(...vals);
+    const maxRank = aceHigh ? 14 : 13;
+    const minStart = aceHigh ? 2 : 1;
+    const sMin = Math.max(minStart, top - L + 1);
+    const sMax = Math.min(lo, maxRank - L + 1);
+    for (let s = sMin; s <= sMax; s++) {
+      let missing = 0;
+      let previousMissing = false;
+      let adjacent = false;
+      let total = 0;
+      for (let p = s; p < s + L; p++) {
+        const isMissing = !present.has(p);
+        if (isMissing) {
+          missing++;
+          if (previousMissing) adjacent = true;
+        }
+        previousMissing = isMissing;
+        total += runPoints(p);
+      }
+      if (missing !== jokers.length || adjacent) continue;
+      if (!best || total > best.total || (total === best.total && s < best.start)) {
+        best = { start: s, aceHigh, total };
+      }
+    }
+  }
+  if (!best) {
+    const aceHigh = naturals.some((c) => c.r === 1) && naturals.some((c) => c.r >= 10);
+    const key = (c) => (c.r === 1 ? (aceHigh ? 14 : 1) : c.r);
+    return [...naturals.slice().sort((a, b) => key(a) - key(b)), ...jokers];
+  }
+  const logical = new Map();
+  for (const c of naturals) {
+    const v = best.aceHigh && c.r === 1 ? 14 : c.r;
+    logical.set(v, c);
+  }
+  const out = [];
+  let ji = 0;
+  for (let p = best.start; p < best.start + L; p++) {
+    if (logical.has(p)) out.push(logical.get(p));
+    else out.push(jokers[ji++]);
+  }
+  while (ji < jokers.length) out.push(jokers[ji++]);
+  return out;
+}
+
 // ---------- Hand solver ----------
 
 // All valid melds inside a hand (at most 15 cards -> 32768 masks).
@@ -195,7 +261,7 @@ function meldList(hand) {
     const cards = [];
     for (let i = 0; i < n; i++) if (mask & (1 << i)) cards.push(hand[i]);
     const value = scoreMeld(cards);
-    if (value > 0) list.push({ mask, value, pure: isPureTrise(cards) });
+    if (value > 0) list.push({ mask, value, pure: isPureTrise(cards), saved: kafPoints(cards) });
   }
   return list;
 }
@@ -328,14 +394,50 @@ export function jokerGiftsValid(leftoverJokers, gifts = {}, winner = 0) {
 }
 
 // Round settlement after Farcha:
-//   winner 0; opened players = Kaf sum; players who did not open = 100;
-//   then Joker bonuses (winner stays at 0).
+//   winner 0; opened players = Kaf sum after laying any remaining melds;
+//   players who did not open = 100; then Joker bonuses (winner stays at 0).
+// End-of-round melds are counted silently (not exposed on the table unless the
+// player wins/closes).
+export function layOffCards(hand) {
+  if (!Array.isArray(hand) || hand.length <= MIN_MELD) return { remaining: (hand || []).slice(), groups: [] };
+  const n = hand.length;
+  if (n > 16) return { remaining: hand.slice(), groups: [] };
+  const list = meldList(hand);
+  const memo = new Map();
+  // End-of-round lay-off: silently lay off valid melds to reduce the Kaf as
+  // much as possible, while keeping at least one card in hand. Scoring uses
+  // the real Kaf values (Ace = 10, Joker = 20), not the run value of the Ace.
+  function best(mask, kept) {
+    if (!mask) return kept ? { saved: 0, count: 0, masks: [] } : { saved: NEG, count: 0, masks: [] };
+    const key = `${mask}|${kept ? 1 : 0}`;
+    if (memo.has(key)) return memo.get(key);
+    const low = mask & -mask;
+    let res = best(mask ^ low, true);
+    for (const meld of list) {
+      if ((meld.mask & low) === 0 || (meld.mask & mask) !== meld.mask) continue;
+      const rest = best(mask ^ meld.mask, kept);
+      if (rest.saved <= NEG) continue;
+      const cand = { saved: rest.saved + meld.saved, count: rest.count + 1, masks: [meld.mask, ...rest.masks] };
+      if (cand.saved > res.saved || (cand.saved === res.saved && cand.count > res.count)) res = cand;
+    }
+    memo.set(key, res);
+    return res;
+  }
+  const r = best((1 << n) - 1, false);
+  if (r.saved <= 0 || !r.masks.length) return { remaining: hand.slice(), groups: [] };
+  let used = 0;
+  for (const m of r.masks) used |= m;
+  const remaining = hand.filter((_, i) => (used & (1 << i)) === 0);
+  const groups = r.masks.map((m) => orderMeldCards(hand.filter((_, i) => (m & (1 << i)) !== 0)));
+  return { remaining, groups };
+}
+
 export function settlement({ hands, opened, winner, jokerGifts = {} }) {
   const gift = (seat) => Number(jokerGifts[seat] || 0);
   const centre = Number(jokerGifts.centre || 0);
   return hands.map((hand, i) => {
     if (i === winner) return 0;
-    const base = opened[i] ? kafPoints(hand) : UNOPENED_PENALTY;
+    const base = opened[i] ? kafPoints(layOffCards(hand).remaining) : UNOPENED_PENALTY;
     return base + JOKER_GIFT_BONUS * gift(i) + JOKER_CENTRE_BONUS * centre;
   });
 }

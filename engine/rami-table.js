@@ -33,6 +33,8 @@ import {
   jokerGiftsValid,
   isMatchOver,
   matchChampion,
+  orderMeldCards,
+  CENTER_PLACEMENT_PENALTY,
 } from './rami-engine.js';
 
 export const SEATS = 4;
@@ -71,8 +73,9 @@ function mustDraw(s) {
 
 function layGroups(s, seat, groups) {
   for (const group of groups) {
-    s.melds.push({ owner: seat, cards: group.slice() });
-    const ids = new Set(group.map((c) => c.id));
+    const ordered = orderMeldCards(group);
+    s.melds.push({ owner: seat, cards: ordered });
+    const ids = new Set(ordered.map((c) => c.id));
     s.hands[seat] = s.hands[seat].filter((c) => !ids.has(c.id));
   }
 }
@@ -107,7 +110,7 @@ function botAddCards(s, seat) {
       if (leftNormals === 0) continue;
       for (const m of s.melds) {
         if (scoreMeld([...m.cards, c]) > 0) {
-          m.cards.push(c);
+          m.cards = orderMeldCards([...m.cards, c]);
           s.hands[seat] = hand.filter((x) => x.id !== c.id);
           added++;
           progress = true;
@@ -300,7 +303,11 @@ export function draw(state, seat) {
   if (!card) return fail('stock_empty', 'El carta is empty. Throw a card.');
   s.hands[seat].push(card);
   s.drawn = true;
-  s.farchaOption = null; // after drawing the hand has 15 cards, Farcha is no longer possible
+  // A drawn card can turn the hand into a closable Farcha hand (15 cards =
+  // 14 meld cards + closing card). The option is only an offer until the
+  // player actually lays a Farcha meld; otherwise a normal throw stays legal.
+  const f = findFarcha(s.hands[seat], { allowExtra: true });
+  s.farchaOption = f ? { seat, ...f, viaTake: false, afterDraw: true } : null;
   return pass(s, { card, reshuffled });
 }
 
@@ -406,29 +413,64 @@ export function stageMeld(state, seat, cardIds = []) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
 
-  if (
-    state.farchaOption &&
-    state.farchaOption.seat === seat &&
-    (!state.drawn || (state.farchaOption.viaTake && state.drawn))
-  ) {
+  // Farcha: no Man3a minimum is needed. The hand may close from 14 cards at
+  // the start of the turn, or from 15 cards after a draw or a take. Melds can
+  // be laid partially, one complete meld at a time, while the closing card
+  // (and any leftover Jokers) stay in hand.
+  if (state.farchaOption && state.farchaOption.seat === seat) {
     const f = state.farchaOption;
-    const expected = f.viaTake ? HAND_SIZE.other + 1 : HAND_SIZE.other;
-    if (state.hands[seat].length !== expected) {
-      return fail('farcha_hand', f.viaTake ? 'Farcha after taking needs a 15-card hand.' : 'Farcha needs a 14-card hand.');
+    const hand = state.hands[seat];
+    const ids = new Set(cardIds);
+    const cards = hand.filter((c) => ids.has(c.id));
+    if (!cards.length) return fail('no_cards', 'No cards selected.');
+    const planIds = new Set(f.groups.flat().map((c) => c.id));
+    const closingId = f.closingCard.id;
+    // Only intercept selections drawn entirely from the Farcha meld plan.
+    // Anything else (e.g. a different Man3a opening or a normal meld using
+    // the closing card) falls through to the regular staging rules.
+    const onlyPlan = !ids.has(closingId) && [...ids].every((id) => planIds.has(id));
+    if (onlyPlan) {
+      const laidGroups = [];
+      const restGroups = [];
+      let partial = false;
+      for (const group of f.groups) {
+        const picked = group.filter((c) => ids.has(c.id)).length;
+        if (picked === 0) restGroups.push(group);
+        else if (picked === group.length) laidGroups.push(group);
+        else partial = true;
+      }
+      // Dragging a single card to the Tapis keeps the quick old behaviour:
+      // lay the whole remaining Farcha plan. Selecting whole meld(s) lays
+      // only those melds (partial Farcha lay-down).
+      let groupsToLay = laidGroups;
+      let remaining = restGroups;
+      if (partial && cards.length > 1) {
+        return fail('farcha_group', 'Lay a complete meld from the Farcha hand.', { count: cards.length });
+      }
+      if (partial && !laidGroups.length && cards.length === 1) {
+        groupsToLay = f.groups.slice();
+        remaining = [];
+      }
+      if (groupsToLay.length) {
+        const s = clone(state);
+        layGroups(s, seat, groupsToLay);
+        s.opened[seat] = true;
+        s.farchaLaid = true;
+        const opt = s.farchaOption;
+        opt.groups = remaining;
+        const complete = remaining.length === 0;
+        return pass(s, {
+          action: 'farcha',
+          value: f.value,
+          laidValue: groupsToLay.reduce((sum, g) => sum + scoreMeld(g), 0),
+          groups: groupsToLay,
+          closingCard: f.closingCard,
+          leftoverJokers: f.leftoverJokers,
+          remainingGroups: remaining,
+          complete,
+        });
+      }
     }
-    const s = clone(state);
-    const opt = s.farchaOption;
-    layGroups(s, seat, opt.groups);
-    s.opened[seat] = true;
-    s.farchaOption = null;
-    s.farchaLaid = true;
-    return pass(s, {
-      action: 'farcha',
-      value: opt.value,
-      groups: opt.groups,
-      closingCard: opt.closingCard,
-      leftoverJokers: opt.leftoverJokers,
-    });
   }
 
   if (state.jareyFirst) return fail('jarey_throw_first', 'You are El Jarey: throw one card first.');
@@ -471,9 +513,9 @@ export function stageMeld(state, seat, cardIds = []) {
 export function addToMeld(state, seat, meldIndex, cardIds = []) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
+  if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
   if (mustDraw(state)) return fail('must_draw', 'Draw from el carta first.');
   if (!state.opened[seat]) return fail('must_open', 'Do Man3a first. Then you can add cards to any meld on the Tapis.');
-  if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
   const s = clone(state);
   const meld = s.melds[meldIndex];
   if (!meld) return fail('no_meld', 'No meld there.');
@@ -490,12 +532,28 @@ export function addToMeld(state, seat, meldIndex, cardIds = []) {
       rejected.push(card);
       continue;
     }
-    meld.cards.push(card);
+    meld.cards = orderMeldCards([...meld.cards, card]);
     s.hands[seat] = s.hands[seat].filter((c) => c.id !== card.id);
     added.push(card);
   }
   if (!added.length) return fail('card_does_not_fit', 'That card does not fit this meld.', { rejected });
   return pass(s, { action: 'add', added, rejected, meldIndex });
+}
+
+// A placement attempted in the centre of the table (instead of on a meld):
+// the cards are refused and returned; the seat takes an immediate repeatable
+// +50 score penalty and must still throw a card to end the turn.
+export function centerPenalty(state, seat) {
+  if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
+  if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
+  if (state.jokerPlan) return fail('not_playing', 'The round is not in play.');
+  const s = clone(state);
+  s.scores[seat] += CENTER_PLACEMENT_PENALTY;
+  return pass(s, {
+    action: 'centerPenalty',
+    penalty: CENTER_PLACEMENT_PENALTY,
+    score: s.scores[seat],
+  });
 }
 
 // ---------- Throw, pass, close ----------
@@ -509,6 +567,18 @@ export function throwCard(state, seat, cardId) {
   const card = state.hands[seat].find((c) => c.id === cardId);
   if (!card) return fail('not_in_hand', 'That card is not in your hand.');
   if (card.j) return fail('joker_cannot_throw', 'A Joker cannot be thrown. Close with a normal card.');
+  // Once Farcha melds have started, finish laying them and close with the
+  // planned closing card. Before that point the Farcha option is only an
+  // offer, so a normal throw remains legal after drawing.
+  if (state.farchaLaid && state.farchaOption && state.farchaOption.seat === seat) {
+    const f = state.farchaOption;
+    if (f.groups && f.groups.length) {
+      return fail('farcha_unlaid', 'Lay the remaining Farcha melds first.');
+    }
+    if (f.closingCard && cardId !== f.closingCard.id) {
+      return fail('farcha_closing', 'Farcha: throw the closing card to close the round.');
+    }
+  }
   if (mustDraw(state)) return fail('must_draw', 'Draw from el carta first: drag its top card into your hand.');
   const s = clone(state);
   const wasJarey = s.jareyFirst;
@@ -642,7 +712,7 @@ export function botDiscard(state, seat) {
       let placed = false;
       for (const m of s.melds) {
         if (scoreMeld([...m.cards, c]) > 0) {
-          m.cards.push(c);
+          m.cards = orderMeldCards([...m.cards, c]);
           s.hands[seat] = s.hands[seat].filter((x) => x.id !== c.id);
           placed = true;
           break;
@@ -663,6 +733,18 @@ export function autoPlay(state, seat, { rng = Math.random } = {}) {
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
   const actions = [];
   let s = state;
+  // Timeout during a partially laid Farcha: finish the remaining melds and
+  // close with the planned closing card instead of leaving the seat stuck.
+  if (s.farchaLaid && s.farchaOption && s.farchaOption.seat === seat) {
+    const f = botFarcha(s, seat);
+    if (f.ok) {
+      return pass(f.state, {
+        actions: [{ type: 'throw', card: f.closingCard, closed: true }],
+        closed: true,
+        passed: false,
+      });
+    }
+  }
   if (!s.jareyFirst && !s.drawn && !s.farchaLaid && !s.jokerPlan && (s.stock.length > 0 || s.pile.length > 0)) {
     const d = draw(s, seat);
     if (d.ok) {
