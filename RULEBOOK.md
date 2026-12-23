@@ -76,11 +76,12 @@ The code in `engine/rami-engine.js` implements the [C] rules only.
   who opened, as long as the player adding has opened too. **Every opened player's melds
   are shown in front of that player** so every card laid is visible and reachable as a
   drop target. [C]
-- **The centre is for throwing only (owner, added):** a card or group dropped in the
-  middle of the table as a placement is refused and returned to the hand, and the seat
-  takes an immediate **+50** score penalty. Each attempt costs another +50 (repeatable),
-  the turn and drawn state are kept, and the player must still throw a card to end the
-  turn. Cards are only ever placed on melds. [C][T]
+- **The centre is for throwing only (owner, added):** if cards dropped in the middle
+  could be placed on a table meld (or form a meld), the placement is refused and the
+  cards return to the hand, and the seat takes an immediate **+50** score penalty. Each
+  attempt costs another +50 (repeatable), the turn and drawn state are kept, and the
+  player must still throw a card to end the turn. A card that fits no meld is just
+  thrown normally. [C][T]
 
 ## 5. Melds (Bakou) — [C][T]
 

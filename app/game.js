@@ -2241,7 +2241,7 @@ const HELP_ROWS = [
   ],
   [
     'The centre',
-    'The middle of the table is for throwing only. If you drop a card or a meld there as a placement, it is refused, comes back to your hand, and you take +50 on the spot. Every attempt costs another +50, and you still have to throw a card to end your turn. Cards go onto melds, never into the centre.',
+    'The middle of the table is for throwing only. If you drop cards there that could go on a meld (or form one), it is refused: they come back to your hand and you take +50 on the spot. Every attempt costs another +50, and you still have to throw a card to end your turn. A card that fits no meld is simply thrown.',
   ],
   [
     'Deuxième',
