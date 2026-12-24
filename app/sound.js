@@ -209,18 +209,18 @@ const drop = play((pan = 0) => {
 });
 
 const playCard = play((pan = 0) => {
-  // card slides over felt, then snaps down
+  // crisp felt slide + woody snap down
   const b = bus(pan, 0.14);
-  noise(b, { dur: 0.16, gain: 0.075, type: 'bandpass', f: 2400, f2: 620, q: 0.85, a: 0.012 });
-  noise(b, { at: 0.15, dur: 0.05, gain: 0.04, type: 'highpass', f: 1900, q: 0.7, a: 0.001 });
-  thump(b, 0.15, 0.135, 152);
+  noise(b, { dur: 0.14, gain: 0.085, type: 'bandpass', f: 2700, f2: 680, q: 0.95, a: 0.008 });
+  noise(b, { at: 0.125, dur: 0.048, gain: 0.055, type: 'highpass', f: 2100, q: 0.75, a: 0.001 });
+  thump(b, 0.125, 0.16, 158);
 });
 
 const drawCard = play((pan = 0.3) => {
   const b = bus(pan, 0.09);
-  noise(b, { dur: 0.18, gain: 0.055, type: 'bandpass', f: 1950, f2: 660, q: 0.9, a: 0.028 });
-  noise(b, { at: 0.15, dur: 0.035, gain: 0.028, type: 'highpass', f: 2450, q: 0.6, a: 0.001 });
-  tone(b, { at: 0.15, f: 640, f2: 880, dur: 0.07, gain: 0.022, type: 'triangle', a: 0.002 });
+  noise(b, { dur: 0.14, gain: 0.068, type: 'bandpass', f: 2250, f2: 720, q: 1.0, a: 0.014 });
+  noise(b, { at: 0.12, dur: 0.032, gain: 0.04, type: 'highpass', f: 2650, q: 0.65, a: 0.001 });
+  tone(b, { at: 0.12, f: 680, f2: 960, dur: 0.065, gain: 0.028, type: 'triangle', a: 0.002 });
 });
 
 // Taking the latest thrown card: a clear two-note "I picked it up" cue.
@@ -266,25 +266,95 @@ const error = play(() => {
 
 const turn = play(() => {
   const b = bus(0, 0.3);
-  pluck(b, 293.66, 0, 0.5, 0.055);
-  pluck(b, 440, 0.1, 0.55, 0.062);
-  pluck(b, 587.33, 0.2, 0.7, 0.065);
-  tone(b, { at: 0.2, f: 1174.66, dur: 0.42, gain: 0.02, a: 0.01 });
+  pluck(b, 293.66, 0, 0.48, 0.068);
+  pluck(b, 440, 0.08, 0.52, 0.075);
+  pluck(b, 587.33, 0.17, 0.68, 0.078);
+  tone(b, { at: 0.17, f: 1174.66, dur: 0.4, gain: 0.025, a: 0.008 });
 });
 
 const botTurn = play((pan = 0) => {
   const b = bus(pan, 0.22);
-  pluck(b, 440, 0, 0.3, 0.036);
-  pluck(b, 369.99, 0.09, 0.34, 0.03);
+  pluck(b, 440, 0, 0.26, 0.038);
+  pluck(b, 369.99, 0.08, 0.3, 0.032);
 });
 
 const meld = play(() => {
   const b = bus(0, 0.28);
+  thump(b, 0, 0.13, 128);
+  noise(b, { dur: 0.08, gain: 0.065, type: 'bandpass', f: 1650, f2: 720, q: 1.1, a: 0.002 });
   [440, 523.25, 659.25, 880].forEach((f, i) => {
-    pluck(b, f, i * 0.06, 0.36, 0.055);
-    tone(b, { at: i * 0.06, f: f * 2, dur: 0.18, gain: 0.018, a: 0.01 });
+    pluck(b, f, i * 0.05, 0.34, 0.062);
+    tone(b, { at: i * 0.05, f: f * 2, dur: 0.16, gain: 0.02, a: 0.008 });
   });
-  thump(b, 0, 0.05, 110);
+});
+
+const steal = play((pan = 0) => {
+  const b = bus(pan, 0.14);
+  noise(b, { dur: 0.13, gain: 0.095, type: 'bandpass', f: 3400, f2: 920, q: 1.35, a: 0.004 });
+  tone(b, { f: 980, f2: 390, dur: 0.12, gain: 0.05, type: 'triangle', a: 0.003 });
+  noise(b, { at: 0.05, dur: 0.04, gain: 0.05, type: 'highpass', f: 2800, q: 0.8, a: 0.001 });
+});
+
+const giveZip = play((pan = 0) => {
+  const b = bus(pan, 0.12);
+  noise(b, { dur: 0.14, gain: 0.1, type: 'bandpass', f: 1100, f2: 4200, q: 1.8, a: 0.003 });
+  tone(b, { f: 560, f2: 1480, dur: 0.11, gain: 0.055, type: 'sine', a: 0.002 });
+  tone(b, { at: 0.06, f: 1760, f2: 1320, dur: 0.09, gain: 0.032, type: 'triangle', a: 0.002 });
+});
+
+const whisper = play(() => {
+  const b = bus(0, 0.24);
+  tone(b, { f: 880, f2: 1046.5, dur: 0.09, gain: 0.055, type: 'sine', a: 0.004 });
+  tone(b, { at: 0.075, f: 1318.5, dur: 0.2, gain: 0.05, type: 'triangle', a: 0.005 });
+});
+
+const voteAlarm = play(() => {
+  const b = bus(0, 0.34);
+  thump(b, 0, 0.16, 98);
+  tone(b, { f: 523.25, f2: 493.88, dur: 0.18, gain: 0.095, type: 'sawtooth', lp: 1100, a: 0.008 });
+  tone(b, { at: 0.18, f: 415.3, f2: 392, dur: 0.26, gain: 0.09, type: 'sawtooth', lp: 980, a: 0.008 });
+  noise(b, { at: 0, dur: 0.14, gain: 0.04, type: 'highpass', f: 2200, q: 0.7, a: 0.004 });
+});
+
+const eject = play((wasCheating = false) => {
+  const b = bus(0, 0.48);
+  // Deep airlock thud + swoosh
+  thump(b, 0, 0.24, 72);
+  noise(b, { dur: 0.55, gain: 0.11, type: 'bandpass', f: 1600, f2: 260, q: 0.85, a: 0.02 });
+  tone(b, { at: 0.02, f: 160, f2: 42, dur: 0.65, gain: 0.16, type: 'sine', a: 0.01 });
+  // Dramatic reveal sting
+  if (wasCheating) {
+    // Impostor brassy dissonant hit
+    tone(b, { at: 0.68, f: 146.83, dur: 0.9, gain: 0.13, type: 'sawtooth', lp: 640, a: 0.015 });
+    tone(b, { at: 0.68, f: 155.56, dur: 0.9, gain: 0.1, type: 'sawtooth', lp: 720, a: 0.015 });
+    tone(b, { at: 0.7, f: 587.33, f2: 554.37, dur: 0.7, gain: 0.075, type: 'triangle', a: 0.01 });
+    thump(b, 0.68, 0.2, 68);
+  } else {
+    // Clean / innocent cool chord
+    pluck(b, 293.66, 0.68, 0.85, 0.08);
+    pluck(b, 440, 0.78, 0.85, 0.08);
+    pluck(b, 659.25, 0.88, 1.0, 0.075);
+    tone(b, { at: 0.88, f: 1318.5, dur: 0.7, gain: 0.03, a: 0.02 });
+  }
+});
+
+const victory = play(() => {
+  const b = bus(0, 0.45);
+  thump(b, 0, 0.16, 108);
+  const seq = [
+    [293.66, 0],
+    [369.99, 0.09],
+    [440, 0.18],
+    [587.33, 0.27],
+    [739.99, 0.37],
+    [880, 0.48],
+    [1174.66, 0.6],
+  ];
+  seq.forEach(([f, at]) => {
+    pluck(b, f, at, 0.62, 0.085);
+    tone(b, { at, f: f * 2, dur: 0.3, gain: 0.024, a: 0.006 });
+  });
+  [293.66, 440, 587.33, 880].forEach((f) => tone(b, { at: 0.6, f, dur: 1.1, gain: 0.032, type: 'triangle', a: 0.02 }));
 });
 
 const man3a = play(() => {
@@ -407,6 +477,12 @@ export const sound = {
   turn,
   botTurn,
   meld,
+  steal,
+  giveZip,
+  whisper,
+  voteAlarm,
+  eject,
+  victory,
   man3a,
   joker,
   farcha,

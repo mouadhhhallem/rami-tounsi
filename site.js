@@ -1,5 +1,6 @@
-// Dar Rami — landing page: the "Can you open?" Man3a practice hand.
-// The rules come straight from the engine so the demo cannot drift from the game.
+// Dar Rami — landing page: room-code join, sticky header state,
+// "Can you open?" Man3a practice hand (powered directly by the game engine),
+// and GPU-friendly scroll reveals.
 import {
   INITIAL_MAN3A,
   findBestMeldSplit,
@@ -10,6 +11,53 @@ const SUITS = ['hearts', 'diamonds', 'clubs', 'spades'];
 const RANKS = ['', 'ace', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'jack', 'queen', 'king'];
 const NEG = -1e6;
 
+// ---------- sticky header ----------
+const siteHead = document.querySelector('.site-head');
+if (siteHead) {
+  let ticking = false;
+  const syncHead = () => {
+    siteHead.classList.toggle('is-scrolled', window.scrollY > 28);
+    ticking = false;
+  };
+  syncHead();
+  window.addEventListener(
+    'scroll',
+    () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(syncHead);
+    },
+    { passive: true }
+  );
+}
+
+// ---------- room code join form ----------
+const joinForm = document.getElementById('room-join-form');
+const codeInput = document.getElementById('room-code-input');
+const joinMsg = document.getElementById('room-join-msg');
+
+if (joinForm && codeInput) {
+  codeInput.addEventListener('input', () => {
+    const cleaned = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    if (codeInput.value !== cleaned) codeInput.value = cleaned;
+    if (joinMsg && joinMsg.textContent) joinMsg.textContent = '';
+  });
+
+  joinForm.addEventListener('submit', (e) => {
+    const code = codeInput.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+    codeInput.value = code;
+    if (code.length < 3) {
+      e.preventDefault();
+      if (joinMsg) joinMsg.textContent = 'Enter a valid room code (at least 3 characters).';
+      codeInput.focus();
+      return;
+    }
+    e.preventDefault();
+    window.location.href = `app/?room=${encodeURIComponent(code)}`;
+  });
+}
+
+// ---------- "Can you open?" Man3a hand ----------
 // 5♥ 6♥ 7♥ 8♥ 9♥ · 7♦ 7♣ 7♠ · 10♣ J♣ Q♣ K♣ · Joker
 const HAND = [
   { id: 'h5', s: 0, r: 5 },
@@ -114,7 +162,9 @@ function update() {
     } else {
       const best = findBestMeldSplit(cards, { requirePureTrise: false });
       value = Math.max(0, best.value);
-      const counted = value ? `${value} ${value === 1 ? 'point counts' : 'points count'} as melds, but not every picked card fits` : 'Those cards do not split into runs or sets yet';
+      const counted = value
+        ? `${value} ${value === 1 ? 'point counts' : 'points count'} as melds, but not every picked card fits`
+        : 'Those cards do not split into runs or sets yet';
       message = `${counted}. Take one back or add the card that completes it.`;
     }
   }
@@ -134,12 +184,9 @@ update();
 if (resetEl) resetEl.addEventListener('click', clearPicks);
 
 // ---------- scroll reveal ----------
-// Content stays visible without JS and with reduced motion: the reveal class
-// is only added once we know IntersectionObserver can bring it back in.
-
 const revealTargets = [
   ...document.querySelectorAll(
-    '.facts-row, #try .try-grid, .night-head, .beat, .room-media, .room-copy, .seats-head, .seat, .faq-intro, .faq-list details, .invite-door'
+    '.facts-row, .modes-head, .mode-card, #try .try-grid, .night-head, .beat, .room-media, .room-copy, .seats-head, .seat, .faq-intro, .faq-list details, .invite-door'
   ),
 ];
 const reducedMotion =

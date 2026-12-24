@@ -23,6 +23,18 @@ pub struct Spectator {
     pub tx: Tx,
 }
 
+#[derive(Clone)]
+pub struct PendingAsk {
+    pub id: String,
+    pub from: usize,
+    pub to: usize,
+    pub suit: u8,
+    pub rank: u8,
+    pub code: String,
+    pub label: String,
+    pub ts: u64,
+}
+
 pub struct Room {
     pub code: String,
     pub host_token: String,
@@ -36,6 +48,9 @@ pub struct Room {
     pub spectators: Vec<Spectator>,
     pub game: Option<GameState>,
     pub frich_votes: [Option<bool>; 4],
+    pub kick_votes: [Vec<usize>; 4],
+    pub pending_asks: Vec<PendingAsk>,
+    pub next_ask_id: u64,
     pub epoch: u64,
     pub last_event: Option<Value>,
     pub chat: Vec<Value>,
@@ -77,6 +92,9 @@ impl Room {
             spectators: Vec::new(),
             game: None,
             frich_votes: [None; 4],
+            kick_votes: Default::default(),
+            pending_asks: Vec::new(),
+            next_ask_id: 1,
             epoch: 0,
             last_event: None,
             chat: Vec::new(),
@@ -192,6 +210,19 @@ fn rotate_state(g: &GameState, viewer: usize, _room: &Room, msg: &str) -> Value 
         if viewer < 4 && l == 0 { g.hands[viewer].clone() } else { Vec::new() }
     });
     s.ser9a_stole = g.ser9a_stole.map(loc);
+    let kicked_rot: [bool; 4] = std::array::from_fn(|l| {
+        let a = if viewer < 4 { (viewer + l) % 4 } else { l };
+        g.kicked[a]
+    });
+    s.kicked = kicked_rot;
+    let hand_max: [usize; 4] = std::array::from_fn(|l| {
+        let a = if viewer < 4 { (viewer + l) % 4 } else { l };
+        ser9a_hand_max(g, a)
+    });
+    let kick_votes_rot: [usize; 4] = std::array::from_fn(|l| {
+        let a = if viewer < 4 { (viewer + l) % 4 } else { l };
+        _room.kick_votes[a].len()
+    });
     let stock_count = g.stock.len();
     s.stock = Vec::new();
     for m in s.melds.iter_mut() {
@@ -218,6 +249,8 @@ fn rotate_state(g: &GameState, viewer: usize, _room: &Room, msg: &str) -> Value 
     let mut v = serde_json::to_value(&s).unwrap_or_else(|_| json!({}));
     if let Some(obj) = v.as_object_mut() {
         obj.insert("handCounts".to_string(), json!(hand_counts));
+        obj.insert("handMax".to_string(), json!(hand_max));
+        obj.insert("kickVotes".to_string(), json!(kick_votes_rot));
         obj.insert("stockCount".to_string(), json!(stock_count));
     }
     v
@@ -239,11 +272,11 @@ pub fn chat_history(room: &Room, viewer: Option<usize>) -> Vec<Value> {
                 (Some(v), Some(a)) => {
                     let local = local_seat(v, a);
                     let shown = if a == v { "You" } else { name };
-                    json!({"seat": local, "name": shown, "text": text, "ts": ts})
+                    json!({"seat": local, "name": shown, "text": text, "ts": ts, "channel": "table", "private": false})
                 }
-                (Some(_), None) => json!({"seat": -1, "name": name, "text": text, "ts": ts}),
-                (None, Some(a)) => json!({"seat": a, "name": name, "text": text, "ts": ts}),
-                (None, None) => json!({"seat": -1, "name": name, "text": text, "ts": ts}),
+                (Some(_), None) => json!({"seat": -1, "name": name, "text": text, "ts": ts, "channel": "table", "private": false}),
+                (None, Some(a)) => json!({"seat": a, "name": name, "text": text, "ts": ts, "channel": "table", "private": false}),
+                (None, None) => json!({"seat": -1, "name": name, "text": text, "ts": ts, "channel": "table", "private": false}),
             }
         })
         .collect();
@@ -267,8 +300,10 @@ pub fn chat_history(room: &Room, viewer: Option<usize>) -> Vec<Value> {
                     "seat": local_from,
                     "to": local_to,
                     "name": shown,
+                    "toName": seat_label(room, b),
                     "text": text,
                     "ts": ts,
+                    "channel": "direct",
                     "private": true,
                 }));
             }
@@ -378,6 +413,7 @@ pub fn state_payload(room: &Room, viewer: usize, msg: &str) -> Value {
                 "isBot": p.is_bot,
                 "connected": p.connected,
                 "isHost": !p.is_bot && p.token == room.host_token,
+                "kicked": g.kicked[i],
             }),
             None => Value::Null,
         })
@@ -389,6 +425,7 @@ pub fn state_payload(room: &Room, viewer: usize, msg: &str) -> Value {
         if event_hides_card(e, viewer) {
             if let Some(obj) = ev.as_object_mut() {
                 obj.remove("card");
+                obj.remove("cards");
             }
         }
         ev
@@ -463,6 +500,7 @@ pub fn state_outbox(room: &Room) -> Vec<(Tx, String)> {
 }
 
 fn seat_rows(room: &Room, viewer: Option<usize>) -> Vec<Value> {
+    let kicked = room.game.as_ref().map(|g| g.kicked).unwrap_or([false; 4]);
     (0..4)
         .map(|i| match &room.seats[i] {
             Some(p) => {
@@ -473,6 +511,7 @@ fn seat_rows(room: &Room, viewer: Option<usize>) -> Vec<Value> {
                     "isBot": p.is_bot,
                     "connected": p.connected,
                     "isHost": !p.is_bot && p.token == room.host_token,
+                    "kicked": kicked[i],
                 })
             }
             None => Value::Null,
@@ -749,7 +788,16 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
         "ser9a-give" => {
             let to = e.get("to").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
             let to_name = seat_label(room, to);
-            if actor == viewer {
+            let count = e.get("count").and_then(|v| v.as_u64()).unwrap_or(1);
+            if count > 1 {
+                if actor == viewer {
+                    format!("You gave {count} cards to {to_name}.")
+                } else if to == viewer {
+                    format!("{who} gave you {count} cards.")
+                } else {
+                    format!("{who} passed {count} cards to {to_name}.")
+                }
+            } else if actor == viewer {
                 let card = card_of(e);
                 format!("You gave {card} to {to_name}.")
             } else if to == viewer {
@@ -757,6 +805,15 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
                 format!("{who} gave you {card}.")
             } else {
                 format!("{who} passed a card to {to_name}.")
+            }
+        }
+        "player_kicked" => {
+            let target_name = e.get("name").and_then(|v| v.as_str()).unwrap_or("A player");
+            let cheating = e.get("wasCheating").and_then(|v| v.as_bool()).unwrap_or(false);
+            if cheating {
+                format!("{target_name} was kicked — IMPOSTOR! كان يسرق.")
+            } else {
+                format!("{target_name} was kicked — not stealing.")
             }
         }
         "ser9a-throw" => {

@@ -482,25 +482,148 @@ struct MeldMask {
 
 fn meld_list(hand: &[Card]) -> Vec<MeldMask> {
     let n = hand.len();
+    let mut seen: HashSet<u32> = HashSet::new();
     let mut list = Vec::new();
-    let total = 1u32 << n;
-    for mask in 0..total {
-        if mask.count_ones() < MIN_MELD as u32 {
-            continue;
+    let mut push_mask = |indices: &[usize]| {
+        let mut mask = 0u32;
+        for &i in indices {
+            mask |= 1u32 << i;
         }
-        let mut cards = Vec::new();
-        for i in 0..n {
-            if mask & (1 << i) != 0 {
-                cards.push(hand[i].clone());
-            }
+        if !seen.insert(mask) {
+            return;
         }
+        let cards: Vec<Card> = indices.iter().map(|&i| hand[i].clone()).collect();
         let value = score_meld(&cards);
         if value > 0 {
             let pure = is_pure_trise(&cards);
             let saved = kaf_points(&cards);
             list.push(MeldMask { mask, value, pure, saved });
         }
+    };
+    let mut jokers: Vec<usize> = Vec::new();
+    let mut by_rank: HashMap<u8, Vec<usize>> = HashMap::new();
+    let mut by_suit: [Vec<usize>; 4] = Default::default();
+    for (i, c) in hand.iter().enumerate() {
+        if c.is_joker() {
+            jokers.push(i);
+        } else {
+            by_rank.entry(c.rank()).or_default().push(i);
+            by_suit[c.suit() as usize].push(i);
+        }
     }
+    // Sets: 3 or 4 cards of same rank, distinct suits, at most 1 Joker.
+    for idxs in by_rank.values() {
+        let mut by_s: Vec<Vec<usize>> = vec![Vec::new(); 4];
+        for &i in idxs {
+            by_s[hand[i].suit() as usize].push(i);
+        }
+        let suits: Vec<usize> = (0..4).filter(|&s| !by_s[s].is_empty()).collect();
+        fn dfs_set(
+            pos: usize,
+            suits: &[usize],
+            by_s: &[Vec<usize>],
+            jokers: &[usize],
+            chosen: &mut Vec<usize>,
+            push_mask: &mut impl FnMut(&[usize]),
+        ) {
+            if chosen.len() >= 2 && chosen.len() <= MAX_SET {
+                if chosen.len() >= 3 {
+                    push_mask(chosen);
+                }
+                if chosen.len() < MAX_SET {
+                    for &ji in jokers {
+                        chosen.push(ji);
+                        push_mask(chosen);
+                        chosen.pop();
+                    }
+                }
+            }
+            if chosen.len() == MAX_SET {
+                return;
+            }
+            for k in pos..suits.len() {
+                for &idx in &by_s[suits[k]] {
+                    chosen.push(idx);
+                    dfs_set(k + 1, suits, by_s, jokers, chosen, push_mask);
+                    chosen.pop();
+                }
+            }
+        }
+        let mut chosen = Vec::new();
+        dfs_set(0, &suits, &by_s, &jokers, &mut chosen, &mut push_mask);
+    }
+    // Runs: 3..13 cards of same suit, Ace low or high, at most 1 Joker.
+    for suit_idxs in &by_suit {
+        if suit_idxs.len() < 2 {
+            continue;
+        }
+        for ace_high in [false, true] {
+            let mut by_val: HashMap<i32, Vec<usize>> = HashMap::new();
+            let mut has_ace = false;
+            for &i in suit_idxs {
+                let r = hand[i].rank();
+                if r == 1 {
+                    has_ace = true;
+                }
+                let v = if ace_high && r == 1 { 14 } else { r as i32 };
+                by_val.entry(v).or_default().push(i);
+            }
+            if ace_high && !has_ace {
+                continue;
+            }
+            let min_v = if ace_high { 2 } else { 1 };
+            let max_v = if ace_high { 14 } else { 13 };
+            for start in min_v..=(max_v - MIN_MELD as i32 + 1) {
+                let end_limit = (start + MAX_RUN as i32 - 1).min(max_v);
+                for end in (start + MIN_MELD as i32 - 1)..=end_limit {
+                    let mut missing = 0usize;
+                    let mut slot_lists: Vec<&[usize]> = Vec::new();
+                    for v in start..=end {
+                        if let Some(arr) = by_val.get(&v) {
+                            slot_lists.push(arr.as_slice());
+                        } else {
+                            missing += 1;
+                            if missing > MAX_JOKERS_PER_MELD {
+                                break;
+                            }
+                        }
+                    }
+                    if missing > MAX_JOKERS_PER_MELD || (missing > 0 && jokers.is_empty()) {
+                        continue;
+                    }
+                    fn dfs_run(
+                        pos: usize,
+                        slot_lists: &[&[usize]],
+                        missing: usize,
+                        jokers: &[usize],
+                        cur: &mut Vec<usize>,
+                        push_mask: &mut impl FnMut(&[usize]),
+                    ) {
+                        if pos == slot_lists.len() {
+                            if missing == 0 {
+                                push_mask(cur);
+                            } else {
+                                for &ji in jokers {
+                                    cur.push(ji);
+                                    push_mask(cur);
+                                    cur.pop();
+                                }
+                            }
+                            return;
+                        }
+                        for &idx in slot_lists[pos] {
+                            cur.push(idx);
+                            dfs_run(pos + 1, slot_lists, missing, jokers, cur, push_mask);
+                            cur.pop();
+                        }
+                    }
+                    let mut cur = Vec::new();
+                    dfs_run(0, &slot_lists, missing, &jokers, &mut cur, &mut push_mask);
+                }
+            }
+        }
+    }
+    let _ = n;
     list
 }
 
@@ -519,7 +642,7 @@ pub struct Split {
 
 fn solve_split(hand: &[Card], opts: SplitOpts) -> Split {
     let n = hand.len();
-    if n > 16 {
+    if n > 19 {
         return Split { value: NEG, groups: vec![] };
     }
     let list = meld_list(hand);
@@ -719,7 +842,7 @@ fn lay_off_best(
 
 pub fn lay_off_cards(hand: &[Card]) -> LayOff {
     let n = hand.len();
-    if n <= MIN_MELD || n > 16 {
+    if n <= MIN_MELD || n > 19 {
         return LayOff { remaining: hand.to_vec(), groups: Vec::new() };
     }
     let list = meld_list(hand);

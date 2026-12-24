@@ -331,21 +331,119 @@ export function orderMeldCards(cards) {
 
 // ---------- Hand solver ----------
 
-// All valid melds inside a hand (at most 15 cards -> 32768 masks).
+// All valid melds inside a hand (at most 19 cards in Ser9a mode).
+// Generated combinatorially by rank (sets) and by suit (runs) so 18-19 card
+// hands stay instant instead of enumerating all 2^19 bitmasks.
 function meldList(hand) {
   const n = hand.length;
-  if (n > 16) throw new Error('Hand too large for the meld solver');
+  if (n > 19) throw new Error('Hand too large for the meld solver');
+  const seen = new Set();
   const list = [];
-  const total = 1 << n;
-  for (let mask = 0; mask < total; mask++) {
-    let bits = 0;
-    for (let m = mask; m; m &= m - 1) bits++;
-    if (bits < MIN_MELD) continue;
-    const cards = [];
-    for (let i = 0; i < n; i++) if (mask & (1 << i)) cards.push(hand[i]);
+  const pushMask = (indices) => {
+    let mask = 0;
+    for (const i of indices) mask |= 1 << i;
+    if (seen.has(mask)) return;
+    seen.add(mask);
+    const cards = indices.map((i) => hand[i]);
     const value = scoreMeld(cards);
     if (value > 0) list.push({ mask, value, pure: isPureTrise(cards), saved: kafPoints(cards) });
+  };
+  const jokers = [];
+  const byRank = new Map();
+  const bySuit = [[], [], [], []];
+  for (let i = 0; i < n; i++) {
+    const c = hand[i];
+    if (c.j) {
+      jokers.push(i);
+    } else {
+      if (!byRank.has(c.r)) byRank.set(c.r, []);
+      byRank.get(c.r).push(i);
+      bySuit[c.s].push(i);
+    }
   }
+  const jOpts = [null, ...jokers];
+  // Sets (3 or 4 cards of same rank, distinct suits, at most 1 Joker).
+  for (const idxs of byRank.values()) {
+    const byS = new Map();
+    for (const i of idxs) {
+      const s = hand[i].s;
+      if (!byS.has(s)) byS.set(s, []);
+      byS.get(s).push(i);
+    }
+    const suits = [...byS.keys()];
+    // Choose 2, 3, or 4 distinct suits (2 only with 1 Joker).
+    const dfsSet = (pos, chosen) => {
+      if (chosen.length >= 2 && chosen.length <= MAX_SET) {
+        if (chosen.length >= 3) pushMask(chosen);
+        if (chosen.length < MAX_SET) {
+          for (const ji of jokers) pushMask([...chosen, ji]);
+        }
+      }
+      if (chosen.length === MAX_SET) return;
+      for (let k = pos; k < suits.length; k++) {
+        for (const idx of byS.get(suits[k])) {
+          chosen.push(idx);
+          dfsSet(k + 1, chosen);
+          chosen.pop();
+        }
+      }
+    };
+    dfsSet(0, []);
+  }
+  // Runs (3..13 cards of same suit, Ace low or high, at most 1 Joker).
+  for (let s = 0; s < 4; s++) {
+    const idxs = bySuit[s];
+    if (idxs.length < 2) continue;
+    for (const aceHigh of [false, true]) {
+      const byVal = new Map();
+      let hasAce = false;
+      for (const i of idxs) {
+        const r = hand[i].r;
+        if (r === 1) hasAce = true;
+        const v = aceHigh && r === 1 ? 14 : r;
+        if (!byVal.has(v)) byVal.set(v, []);
+        byVal.get(v).push(i);
+      }
+      if (aceHigh && !hasAce) continue;
+      const minV = aceHigh ? 2 : 1;
+      const maxV = aceHigh ? 14 : 13;
+      for (let start = minV; start <= maxV - MIN_MELD + 1; start++) {
+        const endLimit = Math.min(maxV, start + MAX_RUN - 1);
+        for (let end = start + MIN_MELD - 1; end <= endLimit; end++) {
+          let missing = 0;
+          const slotLists = [];
+          for (let v = start; v <= end; v++) {
+            const arr = byVal.get(v);
+            if (arr && arr.length) slotLists.push(arr);
+            else {
+              missing++;
+              if (missing > MAX_JOKERS_PER_MELD) break;
+            }
+          }
+          if (missing > MAX_JOKERS_PER_MELD) continue;
+          const useJokers = missing === 0 ? [null] : jokers;
+          if (missing > 0 && !useJokers.length) continue;
+          const cur = [];
+          const dfsRun = (pos) => {
+            if (pos === slotLists.length) {
+              if (missing === 0) pushMask(cur);
+              else {
+                for (const ji of useJokers) pushMask([...cur, ji]);
+              }
+              return;
+            }
+            for (const idx of slotLists[pos]) {
+              cur.push(idx);
+              dfsRun(pos + 1);
+              cur.pop();
+            }
+          };
+          dfsRun(0);
+        }
+      }
+    }
+  }
+  void jOpts;
   return list;
 }
 
@@ -484,7 +582,7 @@ export function jokerGiftsValid(leftoverJokers, gifts = {}, winner = 0) {
 export function layOffCards(hand) {
   if (!Array.isArray(hand) || hand.length <= MIN_MELD) return { remaining: (hand || []).slice(), groups: [] };
   const n = hand.length;
-  if (n > 16) return { remaining: hand.slice(), groups: [] };
+  if (n > 19) return { remaining: hand.slice(), groups: [] };
   const list = meldList(hand);
   const memo = new Map();
   // End-of-round lay-off: silently lay off valid melds to reduce the Kaf as

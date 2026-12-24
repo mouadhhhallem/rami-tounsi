@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#071B2C">
-  <meta name="description" content="Dar Rami — Tunisian Rami played at a Sidi Bou Said table on a Ramadan night. Four seats, 108 cards, three house regulars, no sign-up.">
-  <title>Dar Rami — Tunisian Rami for Ramadan nights</title>
+  <meta name="theme-color" content="#061D16">
+  <meta name="description" content="Dar Rami — Tunisian Rami played at a luxury emerald-and-brass café table. Classic Rami &amp; Ser9a Mode, 4 seats, 108 cards, online rooms, no sign-up.">
+  <title>Dar Rami — Tunisian Rami &amp; Ser9a Mode</title>
   <link rel="preload" href="assets/fonts/lalezar-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="assets/fonts/alexandria-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="assets/fonts/fonts.css">
@@ -13,19 +13,23 @@
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
-  <!-- Drawn marks used across the page and inside the game menu. -->
+  <!-- Drawn SVG marks reused across the landing page -->
   <svg class="svg-sprite" aria-hidden="true" focusable="false" width="0" height="0">
     <defs>
       <linearGradient id="g-brass" x1="0" y1="0" x2="1" y2="1">
-        <stop offset="0" stop-color="#F8DC93"/><stop offset=".5" stop-color="#D9A441"/><stop offset="1" stop-color="#8C5A16"/>
+        <stop offset="0" stop-color="#FCE4A6"/>
+        <stop offset=".45" stop-color="#DFAA44"/>
+        <stop offset="1" stop-color="#8A5714"/>
       </linearGradient>
       <linearGradient id="g-glass" x1="0" y1="0" x2="0" y2="1">
-        <stop offset="0" stop-color="#FFE9A9"/><stop offset=".55" stop-color="#F6B543"/><stop offset="1" stop-color="#DE741F"/>
+        <stop offset="0" stop-color="#FFF0B8"/>
+        <stop offset=".55" stop-color="#F6B846"/>
+        <stop offset="1" stop-color="#D96B1A"/>
       </linearGradient>
       <radialGradient id="g-halo" cx="50%" cy="50%" r="50%">
-        <stop offset="0" stop-color="#FFD77A" stop-opacity=".78"/>
-        <stop offset=".55" stop-color="#F2A43A" stop-opacity=".28"/>
-        <stop offset="1" stop-color="#F2A43A" stop-opacity="0"/>
+        <stop offset="0" stop-color="#FFDF89" stop-opacity=".82"/>
+        <stop offset=".55" stop-color="#F0A336" stop-opacity=".28"/>
+        <stop offset="1" stop-color="#F0A336" stop-opacity="0"/>
       </radialGradient>
     </defs>
     <symbol id="star8" viewBox="0 0 48 48">
@@ -49,7 +53,7 @@
         <path d="M36 110 Q60 134 84 110 M36 142 Q60 118 84 142"/>
         <path d="M48 92 Q60 104 72 92"/>
       </g>
-      <circle cx="60" cy="126" r="10" fill="#FFF3C4" opacity=".9"/>
+      <circle cx="60" cy="126" r="10" fill="#FFF3C4" opacity=".92"/>
       <path d="M42 177 H78 L72 192 H48 Z" fill="url(#g-brass)"/>
       <path d="M52 194 Q60 218 68 194" fill="none" stroke="url(#g-brass)" stroke-width="3"/>
       <circle cx="60" cy="202" r="4.5" fill="url(#g-brass)"/>
@@ -64,7 +68,7 @@
     </symbol>
   </svg>
 
-  <header class="site-head">
+  <header class="site-head" id="top">
     <a class="brand" href="./" aria-label="Dar Rami, home">
       <svg class="brand-mark" aria-hidden="true"><use href="#star8"/></svg>
       <span class="brand-name">
@@ -73,78 +77,194 @@
       </span>
     </a>
     <nav class="site-nav" aria-label="Main">
+      <a href="#modes">Modes</a>
       <a href="#try">Try a hand</a>
-      <a href="#how">How a night unfolds</a>
-      <a href="#room">The room</a>
-      <a href="#faq">Before you sit</a>
+      <a href="#how">Rules</a>
+      <a href="#room">The café</a>
+      <a href="#faq">FAQ</a>
     </nav>
-    <a class="btn btn-brass btn-small" href="app/">Sit at the table</a>
+    <div class="head-actions">
+      <a class="btn btn-ghost btn-small head-online" href="app/?new=1">Online table</a>
+      <a class="btn btn-brass btn-small" href="app/">Play now</a>
+    </div>
   </header>
 
   <main>
-    <!-- 1 · Opening -->
+    <!-- 1 · Hero -->
     <section class="hero" aria-labelledby="hero-title">
       <div class="hero-sky" aria-hidden="true">
         <svg class="hero-crescent"><use href="#crescent"/></svg>
       </div>
+      <div class="hero-glow hero-glow-a" aria-hidden="true"></div>
+      <div class="hero-glow hero-glow-b" aria-hidden="true"></div>
+
       <div class="hero-grid">
         <div class="hero-copy">
-          <p class="hero-kicker"><svg aria-hidden="true"><use href="#star8"/></svg><span lang="ar" dir="rtl">رمضان كريم</span> — Ramadan nights at Dar Rami</p>
-          <h1 id="hero-title">The lanterns<br>are lit.<br><span>The cards<br>are dealt.</span></h1>
-          <p class="hero-lede">Sit down to Tunisian Rami at a Sidi Bou Said table. Open a private online table and send the link to friends, or face the three house regulars. Open at 71, close with Farcha, and let the lanterns burn till the last X.</p>
+          <p class="hero-kicker">
+            <svg aria-hidden="true"><use href="#star8"/></svg>
+            <span lang="ar" dir="rtl">رمضان كريم</span>
+            <span class="kicker-dot" aria-hidden="true"></span>
+            <span>Tunisian Luxury Café Table</span>
+          </p>
+          <h1 id="hero-title">
+            The lanterns<br>are lit.
+            <span class="hero-accent">The cards<br>are dealt.</span>
+          </h1>
+          <p class="hero-lede">Pull up a chair to emerald felt, carved brass, and warm mint tea. Play <b>Classic Rami</b> or risk it all in <b>Ser9a Mode</b> — online with friends or against the three house regulars. No account, no download.</p>
+
           <div class="hero-actions">
-            <a class="btn btn-brass btn-large" href="app/">Deal me in</a>
-            <a class="btn btn-ghost" href="#try">Try a hand first</a>
+            <a class="btn btn-brass btn-large" href="app/">
+              <span>Deal me in</span>
+              <svg class="btn-star" aria-hidden="true"><use href="#star8"/></svg>
+            </a>
+            <a class="btn btn-emerald btn-large" href="app/?new=1">Open online table</a>
+            <a class="btn btn-ghost" href="#try">Try a hand</a>
           </div>
+
+          <form class="room-join" id="room-join-form" action="app/" method="get" aria-label="Join an online table by room code">
+            <label class="room-join-label" for="room-code-input">Have a room code?</label>
+            <div class="room-join-row">
+              <input
+                id="room-code-input"
+                name="room"
+                type="text"
+                inputmode="text"
+                autocomplete="off"
+                spellcheck="false"
+                maxlength="8"
+                placeholder="e.g. A7K2"
+                aria-describedby="room-join-msg"
+              >
+              <button class="btn btn-brass btn-small" type="submit">Join room</button>
+            </div>
+            <p class="room-join-msg" id="room-join-msg" aria-live="polite"></p>
+          </form>
         </div>
 
-        <div class="hero-art" role="img" aria-label="A glowing Ramadan lantern hangs above a fan of Rami cards inside a blue and white Sidi Bou Said arch.">
+        <div class="hero-art" role="img" aria-label="An ornate brass and mahogany Tunisian arch glowing over an emerald felt table with a floating fan of Rami cards.">
           <div class="arch-wrap">
+            <div class="arch-ambient" aria-hidden="true"></div>
             <div class="arch-wall">
               <div class="arch-frame">
                 <div class="arch-scene">
                   <svg class="lantern lantern-inside" aria-hidden="true"><use href="#fanous"/></svg>
                   <div class="arch-felt" aria-hidden="true"></div>
                   <div class="hand-fan fan-hero" aria-hidden="true">
-                    <div class="card-face cf-4 fan-card" style="--w:100px;--rot:-12deg;--x:-86px;--y:6px;--d:1"></div>
-                    <div class="card-face cf-5 fan-card" style="--w:100px;--rot:-6deg;--x:-44px;--y:-8px;--d:2"></div>
-                    <div class="card-face cf-6 fan-card" style="--w:100px;--rot:0deg;--x:0px;--y:-14px;--d:3"></div>
-                    <div class="card-face cf-37 fan-card" style="--w:100px;--rot:6deg;--x:44px;--y:-8px;--d:4"></div>
-                    <div class="card-face cf-53 fan-card" style="--w:100px;--rot:12deg;--x:86px;--y:6px;--d:5"></div>
+                    <div class="fan-float" style="--rot:-18deg;--x:-104px;--y:18px;--fy:-7px;--dur:5.4s;--d:1">
+                      <div class="card-face cf-3 fan-card" style="--w:100px"></div>
+                    </div>
+                    <div class="fan-float" style="--rot:-9deg;--x:-54px;--y:1px;--fy:-11px;--dur:4.9s;--d:2">
+                      <div class="card-face cf-5 fan-card" style="--w:100px"></div>
+                    </div>
+                    <div class="fan-float" style="--rot:0deg;--x:0px;--y:-10px;--fy:-14px;--dur:4.5s;--d:3">
+                      <div class="card-face cf-53 fan-card fan-card-joker" style="--w:104px"></div>
+                    </div>
+                    <div class="fan-float" style="--rot:9deg;--x:54px;--y:1px;--fy:-10px;--dur:5.2s;--d:4">
+                      <div class="card-face cf-37 fan-card" style="--w:100px"></div>
+                    </div>
+                    <div class="fan-float" style="--rot:18deg;--x:104px;--y:18px;--fy:-8px;--dur:5.7s;--d:5">
+                      <div class="card-face cf-12 fan-card" style="--w:100px"></div>
+                    </div>
                   </div>
                 </div>
               </div>
               <svg class="knocker" aria-hidden="true"><use href="#knocker"/></svg>
             </div>
-            <div class="arch-plaque" aria-hidden="true"><span>Man3a</span><b>71</b></div>
+            <div class="arch-plaque" aria-hidden="true">
+              <span>Man3a</span>
+              <b>71</b>
+            </div>
+            <div class="arch-chip" aria-hidden="true">
+              <span class="chip-dot"></span>
+              <span lang="ar" dir="rtl">السرقة</span>
+              <b>18 / 19</b>
+            </div>
             <svg class="lantern lantern-outside" aria-hidden="true"><use href="#fanous"/></svg>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 2 · Table at a glance -->
+    <!-- 2 · Facts ribbon -->
     <section class="facts" aria-label="The table at a glance">
       <div class="wrap facts-row">
-        <div class="fact"><b>4 seats</b><span>You and three house regulars.</span></div>
+        <div class="fact"><b>4 seats</b><span>Friends online or house regulars.</span></div>
         <svg class="fact-star" aria-hidden="true"><use href="#star8"/></svg>
         <div class="fact"><b>108 cards</b><span>Two full decks and four Jokers.</span></div>
         <svg class="fact-star" aria-hidden="true"><use href="#star8"/></svg>
-        <div class="fact"><b>71 to open</b><span>Where every first Man3a begins.</span></div>
+        <div class="fact"><b>71 to open</b><span>First Man3a with a pure trise.</span></div>
         <svg class="fact-star" aria-hidden="true"><use href="#star8"/></svg>
-        <div class="fact"><b>45 seconds</b><span>On the clock for every turn.</span></div>
+        <div class="fact"><b>18 / 19 max</b><span>Ser9a hand cap (+4 stolen cards).</span></div>
+        <svg class="fact-star" aria-hidden="true"><use href="#star8"/></svg>
+        <div class="fact"><b>45 seconds</b><span>Crisp brass clock on every turn.</span></div>
       </div>
     </section>
 
-    <!-- 3 · Interactive hand -->
+    <!-- 3 · Mode Selector -->
+    <section class="modes" id="modes" aria-labelledby="modes-title">
+      <div class="wrap">
+        <div class="modes-head">
+          <p class="section-kicker"><svg aria-hidden="true"><use href="#star8"/></svg>Choose your table</p>
+          <h2 id="modes-title">Two ways to play the night.</h2>
+          <p>Sit down for disciplined classic Rami, or flip the switch to Ser9a Mode where every card on the table is a temptation — and suspicion hangs over every chair.</p>
+        </div>
+
+        <div class="mode-grid">
+          <!-- Classic Rami -->
+          <article class="mode-card mode-classic">
+            <div class="mode-top">
+              <span class="mode-badge">House Standard</span>
+              <span class="mode-ar" lang="ar" dir="rtl">الرامي الكلاسيكي</span>
+            </div>
+            <h3>Classic Rami</h3>
+            <p class="mode-lede">The pure Tunisian café game: patient hands, sharp counting, strict house rules, and brass-edged tension from cut to last X.</p>
+            <ul class="mode-features">
+              <li><b>71-point Man3a opening</b> with at least one pure trise (no Joker).</li>
+              <li><b>Deuxième lock</b> &amp; <b>Frich vote</b> — 45 seconds for all four seats to decide.</li>
+              <li><b>Strict turn discipline</b> — draw, take, meld, and throw cleanly on your clock.</li>
+              <li><b>Targets 601 to 1501</b> with full Kaf scoring &amp; live rachma ledger.</li>
+            </ul>
+            <div class="mode-actions">
+              <a class="btn btn-brass" href="app/">Play Classic</a>
+              <a class="btn btn-ghost-light" href="app/?new=1">Online room</a>
+            </div>
+          </article>
+
+          <!-- Ser9a Mode -->
+          <article class="mode-card mode-ser9a">
+            <div class="mode-ribbon" aria-hidden="true">Featured · Upgraded</div>
+            <div class="mode-top">
+              <span class="mode-badge mode-badge-hot">High-Stakes Stealing</span>
+              <span class="mode-ar" lang="ar" dir="rtl">مود السرقة</span>
+            </div>
+            <h3>Ser9a Mode</h3>
+            <p class="mode-lede">Same emerald felt, twice the mischief. Slip cards when nobody blinks, bargain quietly in direct chat, and call a vote when someone gets too greedy.</p>
+            <ul class="mode-features">
+              <li><b>18 / 19 hand limit</b> — capped at 18 for normal seats, 19 for El Jarey (+4 stolen).</li>
+              <li><b>Dual Chat (no /name)</b> — switch cleanly between <i>Table Chat</i> and <i>Direct</i> whispers.</li>
+              <li><b>Card Ask &amp; Private Give All</b> — exact asked-card chip; only asker &amp; target see the button, while all 4 glimpse the ultra-fast pass.</li>
+              <li><b>Vote-to-Kick (Among Us style)</b> — 2 YES votes eject the suspect, cross their name on the rachma, and reveal <i>Impostor • كان يسرق</i> or <i>ما كانش يسرق</i>.</li>
+            </ul>
+            <div class="mode-actions">
+              <a class="btn btn-brass" href="app/">Enter the table</a>
+              <a class="btn btn-crimson" href="app/?new=1">Host Ser9a online</a>
+            </div>
+          </article>
+        </div>
+        <p class="modes-note"><svg aria-hidden="true"><use href="#star8"/></svg> Switch between Classic and Ser9a Mode inside the table menu or online lobby before the host deals.</p>
+      </div>
+    </section>
+
+    <!-- 4 · Interactive hand -->
     <section class="try" id="try" aria-labelledby="try-title">
       <div class="wrap try-grid">
         <div class="try-intro">
+          <p class="section-kicker section-kicker-dark"><svg aria-hidden="true"><use href="#star8"/></svg>Warm up your hand</p>
           <h2 id="try-title">Can you open?</h2>
-          <p class="try-lede">Here is a hand dealt at the table. Pick the cards you would lay for your first Man3a. The counter tells you what the table would say.</p>
+          <p class="try-lede">Here is a real hand dealt at the table. Pick the cards you would lay for your first Man3a. The brass counter speaks directly from the game engine.</p>
           <ul class="try-notes">
-            <li>You need <b>71 points or more</b>.</li>
-            <li>At least one <b>pure trise</b> — a run with no Joker.</li>
+            <li>Reach <b>71 points or more</b>.</li>
+            <li>Include one <b>pure trise</b> — a run with no Joker.</li>
             <li>Keep at least <b>one card in hand</b>.</li>
           </ul>
         </div>
@@ -165,7 +285,7 @@
             </div>
             <div class="try-actions">
               <button class="btn-text" id="try-reset" type="button">Clear picks</button>
-              <a class="btn btn-blue" href="app/">Sit at the table</a>
+              <a class="btn btn-emerald-dark" href="app/">Sit at the table</a>
             </div>
           </div>
         </div>
@@ -173,12 +293,13 @@
       <noscript><p class="wrap noscript-note">The hand needs JavaScript. You can still <a href="app/">sit straight down at the table</a>.</p></noscript>
     </section>
 
-    <!-- 4 · Rules sequence -->
+    <!-- 5 · Rules sequence -->
     <section class="night" id="how" aria-labelledby="how-title">
       <div class="wrap">
         <div class="night-head">
+          <p class="section-kicker"><svg aria-hidden="true"><use href="#star8"/></svg>House rules</p>
           <h2 id="how-title">How a night unfolds</h2>
-          <p>Four beats take a hand from the first cut to the last X. These are the house rules, written down.</p>
+          <p>Four crisp beats take a round from the first cut to the last X on the rachma.</p>
         </div>
         <ol class="beats">
           <li class="beat">
@@ -189,65 +310,69 @@
           <li class="beat">
             <span class="beat-num" aria-hidden="true">2</span>
             <h3>Open the table</h3>
-            <p>Lay runs and sets worth at least 71, with one pure run among them. Every new Man3a must beat the last one laid by a single point. If the latest thrown card lets you open right away, take it from the pile instead of drawing. If the thrower kept the identical twin — deuxième — that card is locked.</p>
+            <p>Lay runs and sets worth at least 71, with one pure run among them. Every new Man3a beats the last by a single point. If the latest thrown card opens you immediately, take it — unless locked by deuxième.</p>
           </li>
           <li class="beat">
             <span class="beat-num" aria-hidden="true">3</span>
             <h3>Close with Farcha</h3>
-            <p>Lay your melds, then finish on one ordinary card. Leftover Jokers pay your rivals: +100 to one player, or +50 each if they go to the centre. If the latest thrown card completes your Farcha, take it before drawing.</p>
+            <p>Lay your melds, then finish on one ordinary card. Leftover Jokers penalize rivals: +100 to one player, or +50 each to the centre. Watch the Ser9a whispers if playing stealing mode.</p>
           </li>
           <li class="beat">
             <span class="beat-num" aria-hidden="true">4</span>
             <h3>Count the Kaf</h3>
-            <p>The winner scores nothing. Opened hands count their Kaf; an unopened hand counts 100. Lowest score leads, and one X marks each 100 points.</p>
+            <p>The winner scores nothing. Opened hands count their Kaf; unopened hands count 100. Lowest score leads, and one X marks every 100 points — kicked suspects get struck through.</p>
           </li>
         </ol>
-        <p class="night-foot"><svg aria-hidden="true"><use href="#star8"/></svg> In every round, the table also votes frich: 45 seconds to look, all four “yes” cancels the deal, and one “no” plays on.</p>
+        <p class="night-foot"><svg aria-hidden="true"><use href="#star8"/></svg> Every round also opens with a 45-second frich vote: four “yes” cancels the deal, one “no” plays on.</p>
       </div>
     </section>
 
-    <!-- 5 · The room -->
+    <!-- 6 · The room -->
     <section class="room" id="room" aria-labelledby="room-title">
       <div class="wrap room-grid">
         <figure class="room-media">
-          <img src="assets/Ornate%20Tunisian%20Caf%C3%A9%20Game%20Table.png" width="1672" height="941" loading="lazy" alt="An ornate Tunisian café table with red felt, carved brass trim, mint tea and a Tunisian flag in warm lantern light.">
+          <img src="assets/Ornate%20Tunisian%20Caf%C3%A9%20Game%20Table.png" width="1672" height="941" loading="lazy" alt="An ornate Tunisian café table with carved brass trim, mint tea and warm lantern light.">
           <figcaption>The table at Dar Rami, after the lanterns are lit.</figcaption>
         </figure>
         <div class="room-copy">
+          <p class="section-kicker"><svg aria-hidden="true"><use href="#star8"/></svg>The craft</p>
           <h2 id="room-title">A table you already know.</h2>
-          <p class="room-lede">Red felt, carved brass trim, mint tea at the corner. The board is one ornate café table, and every control sits where your hand expects it.</p>
+          <p class="room-lede">Carved mahogany rails, brushed brass plaques, mint tea at the corner. Every control sits naturally where your hand reaches.</p>
           <ul class="room-list">
             <li>
               <h3>Four seats, always filled</h3>
-              <p>Sinek on your right, Am Salah across the table, Khalti Zohra on your left. Each has a fan of red Bondin backs and a running score.</p>
+              <p>Sinek on your right, Am Salah across, Khalti Zohra on your left. Play locally anytime, or invite friends online to fill any chair.</p>
             </li>
             <li>
-              <h3>Drag, don’t dig</h3>
-              <p>Pull a card from el carta into your hand, or take the latest thrown card when it opens Man3a or closes Farcha. When el carta runs out, drag it to shuffle the centre pile into a fresh one. Drag a run or set onto the Tapis to lay it, and drag one card to the thrown pile to end your turn. Every opened player’s melds sit in front of them, and you can add a card to any meld where it fits.</p>
+              <h3>Tactile drag &amp; snap</h3>
+              <p>Pull from el carta, drop runs onto the tapis, flick a card to discard. In Ser9a mode, fleeting transfer trails zip cleanly across the felt.</p>
             </li>
             <li>
-              <h3>A table that answers back</h3>
-              <p>Set a target of 601, 1001, 1201 or 1501. The Man3a counter follows your choices, the clock turns gold on your turn, and shuffled, dealt and Farcha cues are synthesized on the spot. The speaker button runs the Ramadan playlist and café ambience, and fullscreen sits right beside it.</p>
+              <h3>House audio &amp; ambience</h3>
+              <p>Crisp synthesized card flicks, meld slams, whisper pings, and dramatic ejection stings — plus optional Ramadan radio and café ambience.</p>
             </li>
             <li>
-              <h3>Bring your own table</h3>
-              <p>Open an online room in the game, copy the invite link, and send it to up to three friends. Everyone takes a seat in the waiting room without making an account; the host starts when ready, and any empty chair is filled by Sinek, Am Salah or Khalti Zohra.</p>
+              <h3>Zero-friction multiplayer</h3>
+              <p>Open an online room, copy the four-character code or link, and sit down immediately. A lightweight Rust WebSocket server handles reconnects and strict turn safety.</p>
             </li>
           </ul>
           <div class="room-actions">
             <a class="btn btn-brass" href="app/">Sit at the table</a>
-            <a class="btn btn-blue" href="app/?new=1">Open an online table</a>
+            <a class="btn btn-emerald" href="app/?new=1">Open an online table</a>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 6 · The other seats -->
+    <!-- 7 · The other seats -->
     <section class="seats" aria-labelledby="seats-title">
       <div class="wrap">
         <div class="seats-head">
-          <h2 id="seats-title">Three chairs are taken.</h2>
-          <p>You sit at the bottom of the screen, with the hand fanned toward you. The rest of the table is always full.</p>
+          <div>
+            <p class="section-kicker section-kicker-dark"><svg aria-hidden="true"><use href="#star8"/></svg>House regulars</p>
+            <h2 id="seats-title">Three chairs are taken.</h2>
+          </div>
+          <p>You sit at the bottom of the table, cards fanned toward you. Empty online chairs are always filled by the regulars.</p>
         </div>
         <ul class="seat-row">
           <li class="seat">
@@ -270,64 +395,60 @@
       </div>
     </section>
 
-    <!-- 7 · Questions -->
+    <!-- 8 · FAQ -->
     <section class="faq" id="faq" aria-labelledby="faq-title">
       <div class="wrap faq-grid">
         <div class="faq-intro">
+          <p class="section-kicker"><svg aria-hidden="true"><use href="#star8"/></svg>House notes</p>
           <h2 id="faq-title">Before you sit.</h2>
-          <p>Everything you might want to know before pulling up a chair. The house rules are short; the nights are long.</p>
+          <p>The house rules are short; the nights are long. Everything you need before pulling up a chair.</p>
         </div>
         <div class="faq-list">
           <details open>
             <summary>Do I need an account or a download?</summary>
-            <p>No. The table opens in your browser and plays locally against three house regulars. There is nothing to install, no sign-up and no room code to wait for. Sound effects, the Ramadan nights playlist and café ambience are built in; the radio can be toggled, turned down or skipped from the speaker button in the game bar.</p>
+            <p>No. Dar Rami opens right in your browser with zero sign-up and nothing to install. Play locally against Sinek, Am Salah, and Khalti Zohra, or open an online room and share the code.</p>
           </details>
           <details>
-            <summary>What is frich?</summary>
-            <p>Every round, all four players see their cards and get 45 seconds to vote frich. If all four vote yes, the deal is cancelled. One “no” and the hand is played.</p>
+            <summary>What is new in Ser9a Mode?</summary>
+            <p>Ser9a Mode enforces a strict <b>18-card limit</b> for normal players and <b>19 cards for El Jarey</b> (+4 stolen). You get two-channel chat (Table and Direct whispers with no <code>/name</code> commands), a visual asked-card chip with a private <b>Give All</b> button visible only to asker and target, an ultra-fast 4-player card-pass streak, and <b>Vote-to-Kick</b>.</p>
+          </details>
+          <details>
+            <summary>How does Vote-to-Kick work?</summary>
+            <p>Suspicious that someone is cheating? Cast a vote on their panel. Once <b>2 distinct players</b> vote YES, the suspect is ejected in an Among Us-style reveal showing whether they were actually stealing (<b>IMPOSTOR • كان يسرق</b>) or clean (<b>ما كانش يسرق</b>). Their name is struck through on the rachma for the rest of the round.</p>
+          </details>
+          <details>
+            <summary>Can I play or throw out of turn?</summary>
+            <p>Never. Both the client table and the Rust WebSocket server strictly enforce turn ownership, phase checks, and hand-size caps — even in Ser9a Mode.</p>
+          </details>
+          <details>
+            <summary>What is frich and deuxième?</summary>
+            <p>Every round starts with a 45-second <b>frich</b> vote: four YES votes cancel the deal; one NO plays on. <b>Deuxième</b> locks a thrown card if the thrower still holds its identical twin (same rank and suit), preventing the next seat from taking it.</p>
           </details>
           <details>
             <summary>How is the match decided?</summary>
-            <p>The lowest score wins. A Farcha winner scores 0, an opened player counts the cards left in the Kaf, and a player who never opened scores 100. One X marks each 100 points. The match ends when a score reaches the target you chose: 601, 1001, 1201 or 1501.</p>
+            <p>Lowest score wins. The Farcha winner scores 0, opened seats count leftover Kaf, and unopened hands score 100. One X marks each 100 points until someone hits your chosen target: 601, 1001, 1201 or 1501.</p>
           </details>
           <details>
-            <summary>What happens when the clock runs out?</summary>
-            <p>Every turn has 45 seconds. If time expires, the table draws from el carta for you when you still need a card — reshuffling the centre pile if el carta is empty — then throws a random normal card, never a Joker. The round keeps moving.</p>
-          </details>
-          <details>
-            <summary>Can I take the card on the table?</summary>
-            <p>Only when it helps. Before drawing, you may take the latest card thrown on the table if it lets you open Man3a straight away or close with Farcha. Otherwise your draw comes from el carta as usual.</p>
-          </details>
-          <details>
-            <summary>What is deuxième, and what happens when el carta runs out?</summary>
-            <p>If the thrower still holds an identical card — same rank and suit — they call deuxième: that thrown card stays locked, so the next player cannot take it for Man3a or Farcha and must draw instead. When el carta is finally empty, drag it to take the cards in the centre pile, shuffle them, and make them the new el carta.</p>
-          </details>
-          <details>
-            <summary>Is there music and a fullscreen mode?</summary>
-            <p>Yes. A speaker button opens the house radio: the Ramadan nights playlist and a low café ambience, both played through YouTube with local volume, mute and a skip vote. Fullscreen sits next to it in the game bar, on the main menu and in the pause menu.</p>
-          </details>
-          <details>
-            <summary>Can I play on my phone?</summary>
-            <p>Yes. The table itself is laid out for landscape, so turn the phone sideways when you sit down. This page works in either orientation.</p>
-          </details>
-          <details>
-            <summary>Is there online multiplayer?</summary>
-            <p>Yes. Open an online table in the game and share its link or four-character room code with two or three friends. Everyone gets a seat in the waiting room, no account needed; the host starts the match, and empty seats are played by the house bots. A lightweight Rust WebSocket server runs the table, and a private session token lets you reconnect to your seat if your connection drops.</p>
+            <summary>Is there music, sound, and mobile support?</summary>
+            <p>Yes. Crisp synthesized SFX, optional Ramadan radio &amp; café ambience, and fullscreen mode are built in. This landing page works in any orientation; turn your phone sideways when you sit at the table.</p>
           </details>
         </div>
       </div>
     </section>
 
-    <!-- 8 · Invitation -->
+    <!-- 9 · Invitation -->
     <section class="invite" aria-labelledby="invite-title">
       <div class="wrap invite-wall">
         <div class="invite-door">
           <svg class="invite-star" aria-hidden="true"><use href="#star8"/></svg>
           <p class="invite-ar" lang="ar" dir="rtl">يلا، اقعد</p>
           <h2 id="invite-title">Yalla, sit.</h2>
-          <p class="invite-lede">The cards are already shuffled. The lantern is lit. Pull up a chair for a hand of Rami.</p>
-          <a class="btn btn-brass btn-large" href="app/">Sit at the table</a>
-          <span class="invite-note">No account. No download. Just a table.</span>
+          <p class="invite-lede">The emerald felt is brushed, the brass lanterns are glowing, and your chair is warm.</p>
+          <div class="invite-actions">
+            <a class="btn btn-brass btn-large" href="app/">Sit at the table</a>
+            <a class="btn btn-ghost btn-large" href="app/?new=1">Open online room</a>
+          </div>
+          <span class="invite-note">No account. No download. Classic Rami &amp; Ser9a Mode.</span>
         </div>
       </div>
     </section>
@@ -339,13 +460,14 @@
         <svg class="brand-mark" aria-hidden="true"><use href="#star8"/></svg>
         <span class="brand-name"><b lang="ar" dir="rtl">دار رامي</b><span>Dar Rami</span></span>
       </a>
-      <p class="foot-line">Tunisian Rami, played at a Sidi Bou Said table on a Ramadan night.</p>
+      <p class="foot-line">Tunisian Rami &amp; Ser9a Mode — played in emerald, brass, and mahogany lantern light.</p>
       <nav class="foot-nav" aria-label="Footer">
+        <a href="#modes">Modes</a>
         <a href="#try">Try a hand</a>
-        <a href="#how">How a night unfolds</a>
-        <a href="#faq">Before you sit</a>
-        <a href="app/">Open the game</a>
-        <a href="app/?new=1">Open an online table</a>
+        <a href="#how">Rules</a>
+        <a href="#faq">FAQ</a>
+        <a href="app/">Play now</a>
+        <a href="app/?new=1">Online table</a>
       </nav>
     </div>
   </footer>

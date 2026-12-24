@@ -190,6 +190,7 @@ const hero = document.getElementById('hero');
 const stage = document.getElementById('stage');
 const fxLayer = document.getElementById('fx-layer');
 const ghostEl = document.getElementById('ghost-layer');
+const ejectLayer = document.getElementById('eject-layer');
 const root = document.documentElement;
 
 // ---------- Layout (one design frame, scaled to fill the viewport) ----------
@@ -261,9 +262,16 @@ let pendingFrom = new Map();
 let scoreHistory = []; // per-round score snapshots for the paper arrows
 let scoreHistoryIndex = -1; // -1 = live scores
 let lastDrop = null; // debug: last hand drop decision
-let ser9aChat = []; // private neighbour chat lines (Ser9a mode, local play)
-let ser9aTarget = 1; // current private chat partner: 1 = right, 3 = left
+let ser9aChat = []; // private direct chat lines (local play)
+let tableChat = []; // table-wide chat lines (local play)
+let chatMode = 'table'; // 'table' | 'direct'
+let ser9aTarget = 1; // current direct chat partner (1, 2, or 3)
 let ser9aBotTimer = null; // guards the single bot-steal chain
+let activeAsk = null; // private Ser9a card ask: { id, from, to, card: {r, s, j, code}, count, canGiveAll, ts }
+let kickVotes = {}; // { [targetSeat]: number[] } voter seats per target this round
+let kickedSeats = new Set(); // seats kicked this round
+let cheatedSeats = new Set(); // local tracking of seats that stole/cheated this round
+let ejectTimer = null;
 
 function resetScoreHistory() {
   scoreHistory = [];
@@ -496,7 +504,14 @@ function startMatch(target) {
   const others = [1, 2, 3].map(() => TARGETS[Math.floor(Math.random() * TARGETS.length)]);
   G = null;
   ser9aChat = [];
+  tableChat = [];
+  chatMode = SETTINGS.ser9a ? 'direct' : 'table';
   ser9aTarget = 1;
+  activeAsk = null;
+  kickVotes = {};
+  kickedSeats = new Set();
+  cheatedSeats = new Set();
+  hideEjection();
   adopt(
     createMatch({
       myVote: target,
@@ -526,6 +541,10 @@ function beginDealUI(flashMsg = '') {
   justSelectedId = null;
   pendingFrom = new Map();
   scoreHistoryIndex = -1;
+  activeAsk = null;
+  kickVotes = {};
+  kickedSeats = new Set();
+  cheatedSeats = new Set();
   render();
   runDeal();
 }
@@ -621,48 +640,71 @@ function makeFlyBack(w) {
   return el;
 }
 
-function fly(el, from, to, { rot0 = 0, rot1 = 0, arc = 60, dur = 340, done } = {}) {
-  if (!flyElNew(el)) return;
-  const w = el.offsetWidth || 60;
-  const h = el.offsetHeight || 100;
-  const x0 = from.x - w / 2;
-  const y0 = from.y - h / 2;
-  const x1 = to.x - w / 2;
-  const y1 = to.y - h / 2;
-  const midX = x0 + (x1 - x0) * 0.55;
+function fly(el, from, to, { rot0 = 0, rot1 = 0, arc = 60, dur = 340, scale0 = 1, scale1 = 1, easing = 'cubic-bezier(.22,.68,.28,1)', done } = {}) {
+  if (!el || !flyElNew(el)) {
+    if (done) done();
+    return;
+  }
+  const safePt = (p, fallback) =>
+    p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : fallback;
+  const fPt = safePt(from, { x: FW / 2, y: FH / 2 });
+  const tPt = safePt(to, { x: FW / 2, y: FH / 2 });
+  // Force layout read so offsetWidth/offsetHeight are valid before animate()
+  void el.offsetWidth;
+  const w = el.offsetWidth || parseFloat(el.style.width) || 60;
+  const h = el.offsetHeight || parseFloat(el.style.height) || 100;
+  const x0 = fPt.x - w / 2;
+  const y0 = fPt.y - h / 2;
+  const x1 = tPt.x - w / 2;
+  const y1 = tPt.y - h / 2;
+  const midX = x0 + (x1 - x0) * 0.52;
   const midY = Math.min(y0, y1) - arc;
+  el.style.opacity = '1';
   let finished = false;
+  let tid = null;
   const end = () => {
     if (finished) return;
     finished = true;
-    el.remove();
+    if (tid) clearTimeout(tid);
+    if (el.isConnected) el.remove();
     if (done) done();
   };
   try {
+    if (typeof el.animate !== 'function') {
+      tid = setTimeout(end, dur);
+      return;
+    }
     const anim = el.animate(
       [
-        { transform: `translate(${x0}px,${y0}px) rotate(${rot0}deg)`, opacity: 1 },
-        { transform: `translate(${midX}px,${midY}px) rotate(${rot0 + (rot1 - rot0) * 0.6}deg) scale(1.07)`, offset: 0.55 },
-        { transform: `translate(${x1}px,${y1}px) rotate(${rot1}deg) scale(1)`, opacity: 1 },
+        { transform: `translate3d(${x0.toFixed(1)}px,${y0.toFixed(1)}px,0) rotate(${rot0}deg) scale(${scale0})`, opacity: 1 },
+        { transform: `translate3d(${midX.toFixed(1)}px,${midY.toFixed(1)}px,0) rotate(${(rot0 + (rot1 - rot0) * 0.6).toFixed(1)}deg) scale(${Math.max(scale0, scale1) * 1.06})`, offset: 0.55, opacity: 1 },
+        { transform: `translate3d(${x1.toFixed(1)}px,${y1.toFixed(1)}px,0) rotate(${rot1}deg) scale(${scale1})`, opacity: 0.96 },
       ],
-      { duration: dur, easing: 'cubic-bezier(.22,.68,.28,1)', fill: 'both' }
+      { duration: Math.max(80, dur), easing, fill: 'forwards' }
     );
     anim.onfinish = end;
     anim.oncancel = end;
-    setTimeout(end, dur + 90);
+    tid = setTimeout(end, Math.max(80, dur) + 120);
   } catch {
     end();
   }
 }
 
 function seatPos(p) {
+  const chip = stage ? stage.querySelector(`.chip[data-seat="${p}"]`) : null;
+  if (chip) {
+    const r = chip.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      return toFrame(r.left + r.width / 2, r.top + r.height / 2);
+    }
+  }
   return p === 1
-    ? { x: FW - 56, y: FH / 2 - 18 }
+    ? { x: FW - 90, y: FH / 2 + 64 }
     : p === 2
-      ? { x: FW / 2, y: 100 }
+      ? { x: FW / 2, y: 98 }
       : p === 3
-        ? { x: 74, y: FH / 2 - 18 }
-        : { x: FW / 2 - 20, y: FH - 140 };
+        ? { x: 96, y: FH / 2 + 64 }
+        : { x: FW / 2 - 20, y: FH - 130 };
 }
 
 function panFor(p) {
@@ -1031,6 +1073,14 @@ function roundOverUI() {
     adopt(r.state);
   }
   G.hidePile = null;
+  online.chat = [];
+  ser9aChat = [];
+  tableChat = [];
+  activeAsk = null;
+  kickVotes = {};
+  kickedSeats = new Set();
+  cheatedSeats = new Set();
+  hideEjection();
   clearFlyCards();
   G.showResult = G.phase === 'roundOver' && !G.jokerPlan;
   sound.farcha();
@@ -1049,7 +1099,10 @@ function roundOverUI() {
     G.msg = 'Farcha! Choose what to do with each leftover Joker.';
     sound.joker();
   }
-  if (G.matchOver && G.champion !== 0) sound.lose();
+  if (G.matchOver) {
+    if (G.champion === 0) sound.victory();
+    else sound.lose();
+  }
   render();
 }
 
@@ -1058,6 +1111,12 @@ function scheduleBotJareyThrow() {
   const s = seq;
   later(() => {
     if (G !== g || seq !== s || !G || G.over || G.phase !== 'play' || !G.jareyFirst || G.turn === 0) return;
+    if (isSeatKicked(G.turn)) {
+      const skipped = G.turn;
+      const r = passTurnIntent(G);
+      if (r.ok) { adopt(r.state); announceTurn(`${NAMES[skipped]} was kicked — skipped.`); }
+      return;
+    }
     const p = G.turn;
     const pick = botDiscard(G, p);
     if (!pick.ok) return actionError(pick);
@@ -1081,6 +1140,14 @@ function scheduleBotTurn() {
   later(() => {
     if (G !== g || seq !== s || !G || G.over || G.phase !== 'play' || G.turn === 0) return;
     const p = G.turn;
+    if (isSeatKicked(p)) {
+      const r = passTurnIntent(G);
+      if (r.ok) {
+        adopt(r.state);
+        announceTurn(`${NAMES[p]} was kicked — skipped.`);
+      }
+      return;
+    }
     if (G.farchaOption && G.farchaOption.seat === p) {
       const res = botFarcha(G, p);
       if (!res.ok) return actionError(res);
@@ -1200,7 +1267,10 @@ function chooseJoker(kind) {
     render();
     return;
   }
-  if (G.matchOver && G.champion !== 0) sound.lose();
+  if (G.matchOver) {
+    if (G.champion === 0) sound.victory();
+    else sound.lose();
+  }
   render();
 }
 
@@ -1220,7 +1290,15 @@ function nextRound() {
     G = null;
     pending = [];
     selected.clear();
-    clearFlyCards();
+    online.chat = [];
+  ser9aChat = [];
+  tableChat = [];
+  activeAsk = null;
+  kickVotes = {};
+  kickedSeats = new Set();
+  cheatedSeats = new Set();
+  hideEjection();
+  clearFlyCards();
     render();
     return;
   }
@@ -1240,6 +1318,7 @@ function previewInfo() {
 
 function humanTurnReady() {
   if (onlineMode() && online.spectator) return false;
+  if (isSeatKicked(0)) return false;
   return G && !paused && !G.over && G.phase === 'play' && G.turn === 0 && !G.jokerPlan && !G.showResult;
 }
 
@@ -1275,7 +1354,13 @@ function describeGroups(groups = []) {
 }
 
 function humanDraw() {
-  if (!humanTurnReady()) return;
+  if (!humanTurnReady()) {
+    if (G && G.phase === 'play' && !G.over && G.turn !== 0) {
+      sound.error();
+      toast(`Wait for your turn (${NAMES[G.turn]} is playing).`);
+    }
+    return;
+  }
   if (onlineMode()) {
     sendAction('draw');
     return;
@@ -1298,14 +1383,15 @@ function humanDraw() {
   enterFrom = new Map();
 }
 
-// Take the latest thrown card. Normal game: only on your turn when it enables
-// Man3a or Farcha. Ser9a mode: any time, any thrown card.
+// Take the latest thrown card. Strictly gated to your turn!
 function takeLatestCard() {
-  if (ser9aReady() && !humanTurnReady()) {
-    ser9aPileSteal();
+  if (!humanTurnReady()) {
+    if (G && G.phase === 'play' && !G.over && G.turn !== 0) {
+      sound.error();
+      toast(`Wait for your turn (${NAMES[G.turn]} is playing).`);
+    }
     return;
   }
-  if (!humanTurnReady()) return;
   if (ser9aReady()) {
     ser9aPileSteal();
     return;
@@ -1338,23 +1424,21 @@ function takeLatestCard() {
 
 function humanThrow(card, auto = false, src = null, power = 1) {
   if (!card) return;
-  const myTurn = humanTurnReady();
-  const ser9aThrowNow = !myTurn && ser9aThrowReady();
-  if (!myTurn && !ser9aThrowNow) {
-    if (G && G.ser9a && ser9aReady() && G.ser9aStole !== 0) {
-      actionError({ error: { message: 'Only the player who stole from el carta can throw out of turn.' } });
+  if (!humanTurnReady()) {
+    if (G && G.phase === 'play' && !G.over && G.turn !== 0) {
+      sound.error();
+      toast(`Not your turn! Wait for ${NAMES[G.turn]}.`);
     }
     return;
   }
   if (onlineMode()) {
     if (online.spectator) return;
     online.throwPower = power;
-    if (myTurn) sendAction('throw', { cardId: card.id });
-    else sendAction('ser9a-throw', { cardId: card.id });
+    sendAction('throw', { cardId: card.id });
     return;
   }
   const from = src || cardSource(card.id, G);
-  const res = myTurn ? throwCard(G, 0, card.id) : ser9aThrow(G, 0, card.id);
+  const res = throwCard(G, 0, card.id);
   if (!res.ok) return actionError(res);
   pending = pending.filter((id) => id !== card.id);
   selected.clear();
@@ -1495,32 +1579,255 @@ function addCardsToMeld(cards, index) {
   render();
 }
 
+// ---------- Vote-to-Kick (Among Us style) & Ser9a Max Hand ----------
+
+function isSeatKicked(seat) {
+  if (G && Array.isArray(G.kicked) && G.kicked[seat] === true) return true;
+  if (kickedSeats.has(seat)) return true;
+  const rSeat = online.room && Array.isArray(online.room.seats) ? online.room.seats[seat] : null;
+  if (rSeat && rSeat.kicked === true) return true;
+  return false;
+}
+
+function kickVoteCount(seat) {
+  if (G && Array.isArray(G.kickVotes) && typeof G.kickVotes[seat] === 'number') {
+    const localLen = Array.isArray(kickVotes[seat]) ? kickVotes[seat].length : 0;
+    return Math.max(G.kickVotes[seat], localLen);
+  }
+  return Array.isArray(kickVotes[seat]) ? kickVotes[seat].length : 0;
+}
+
+function hasMyKickVote(seat) {
+  const voters = kickVotes[seat];
+  return Array.isArray(voters) && voters.includes(0);
+}
+
+// Ser9a max hand: 19 for El Jarey (dealer / first player, 15 + 4), 18 for normal (14 + 4).
+function ser9aMaxFor(seat = 0) {
+  if (!G || !G.ser9a) return 15;
+  if (Array.isArray(G.handMax) && typeof G.handMax[seat] === 'number' && G.handMax[seat] >= 16) {
+    return G.handMax[seat];
+  }
+  if (G.dealer === seat) return 19;
+  if (G.jareyFirst && G.turn === seat) return 19;
+  return 18;
+}
+
+function showEjection({ targetSeat, name, wasCheating, remainingSeats }) {
+  if (!ejectLayer) return;
+  if (ejectTimer) {
+    clearTimeout(ejectTimer);
+    ejectTimer = null;
+  }
+  const safeName = name || NAMES[targetSeat] || `Seat ${targetSeat + 1}`;
+  const others = Array.isArray(remainingSeats) && remainingSeats.length
+    ? remainingSeats
+    : [0, 1, 2, 3].filter((s) => s !== targetSeat && !isSeatKicked(s));
+  const crowdHTML = others
+    .slice(0, 3)
+    .map((s) => {
+      const nm = NAMES[s] || `P${s + 1}`;
+      return `<div class="eject-silhouette">
+        <div class="eject-sil-badge">${escapeHTML((nm[0] || '?').toUpperCase())}</div>
+        <div class="eject-sil-name">${escapeHTML(nm)}</div>
+      </div>`;
+    })
+    .join('');
+  const mainTitle = wasCheating ? 'IMPOSTOR! كان يسرق' : 'NOT STEALING • ما كانش يسرق';
+  const subTitle = wasCheating
+    ? `${safeName} was caught stealing from the table.`
+    : `${safeName} was NOT stealing this round.`;
+  ejectLayer.className = `eject-layer ${wasCheating ? 'is-cheating' : 'is-innocent'}`;
+  ejectLayer.innerHTML = `
+    <div class="eject-stars" aria-hidden="true"></div>
+    <div class="eject-flash" aria-hidden="true"></div>
+    <div class="eject-crowd">${crowdHTML}</div>
+    <div class="eject-target-wrap">
+      <div class="eject-target">
+        <div class="eject-avatar">${escapeHTML((safeName[0] || '?').toUpperCase())}</div>
+        <div class="eject-target-name">${escapeHTML(safeName)}</div>
+      </div>
+    </div>
+    <div class="eject-verdict">
+      <div class="eject-verdict-main">${mainTitle}</div>
+      <div class="eject-verdict-sub">${escapeHTML(subTitle)}</div>
+    </div>
+    <button type="button" class="eject-skip" data-action="eject-dismiss">Continue</button>
+  `;
+  ejectLayer.hidden = false;
+  sound.eject(!!wasCheating);
+  ejectTimer = setTimeout(() => hideEjection(), 3900);
+}
+
+function hideEjection() {
+  if (ejectTimer) {
+    clearTimeout(ejectTimer);
+    ejectTimer = null;
+  }
+  if (!ejectLayer) return;
+  ejectLayer.hidden = true;
+  ejectLayer.innerHTML = '';
+}
+
+function triggerVoteKick(targetSeat) {
+  if (!G || paused || G.phase === 'dealing' || G.over) return;
+  if (onlineMode() && online.spectator) return;
+  if (targetSeat < 1 || targetSeat > 3 || isSeatKicked(targetSeat)) return;
+  sound.voteAlarm();
+  if (onlineMode()) {
+    sendAction('vote_kick', { targetSeat });
+    return;
+  }
+  // Local/offline bot mode: 1st click opens 1/2 vote; 2nd click simulates 2nd player YES vote -> ejection!
+  const voters = Array.isArray(kickVotes[targetSeat]) ? [...kickVotes[targetSeat]] : [];
+  if (!voters.includes(0)) {
+    voters.push(0);
+    kickVotes[targetSeat] = voters;
+    toast(`Vote to kick ${NAMES[targetSeat]}: 1/2 — click again to confirm!`);
+    G.msg = `Vote to kick ${NAMES[targetSeat]} (1/2). Another vote will eject them.`;
+    render();
+    return;
+  }
+  // Simulated second vote in offline mode
+  const second = [1, 2, 3].find((s) => s !== targetSeat && !isSeatKicked(s)) ?? 2;
+  if (!voters.includes(second)) voters.push(second);
+  kickVotes[targetSeat] = voters;
+  kickedSeats.add(targetSeat);
+  if (Array.isArray(G.kicked)) G.kicked[targetSeat] = true;
+  else {
+    G.kicked = [false, false, false, false];
+    for (const s of kickedSeats) G.kicked[s] = true;
+  }
+  const wasCheating = cheatedSeats.has(targetSeat) || (G.ser9a && G.ser9aStole === targetSeat);
+  const remainingSeats = [0, 1, 2, 3].filter((s) => s !== targetSeat && !isSeatKicked(s));
+  showEjection({ targetSeat, name: NAMES[targetSeat], wasCheating, remainingSeats });
+  if (G.turn === targetSeat) {
+    const r = passTurnIntent(G);
+    if (r.ok) adopt(r.state);
+  }
+  if (ser9aTarget === targetSeat) {
+    ser9aTarget = remainingSeats.find((s) => s !== 0) || 1;
+  }
+  render();
+}
+
 // ---------- Ser9a mode (stealing mode) ----------
 
 function ser9aReady() {
   if (onlineMode() && online.spectator) return false;
+  if (isSeatKicked(0)) return false;
   return !!(G && G.ser9a && !paused && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult);
 }
 
-// Out-of-turn throw is open only to the seat that stole from el carta.
+// Out-of-turn throw is strictly disabled per security/turn-gating rules.
 function ser9aThrowReady() {
-  return ser9aReady() && G.turn !== 0 && G.ser9aStole === 0;
+  return false;
 }
 
-// Deliberately almost invisible: a 1 ms flight (0.001 s) with its own colour
-// trail per source (deck, thrown pile, neighbour, give).
+// Subtle fast steal flight for deck/pile/neighbor steals.
 function ser9aFly(card, from, to, kind) {
   if (!fxLayer) return;
-  const el = kind === 'deck' || !card ? makeFlyBack(60) : makeFlyFace(card, W_HAND);
+  if (kind === 'give') {
+    ser9aGiveAnim(null, null, 1, card, from, to);
+    return;
+  }
+  const el = kind === 'deck' || !card ? makeFlyBack(58) : makeFlyFace(card, W_HAND * 0.85);
   el.classList.add('fast-steal', `fast-${kind}`);
-  fly(el, from, to, { rot0: 0, rot1: 0, arc: 0, dur: 1 });
+  fly(el, from, to, { rot0: rnd(-10, 10), rot1: rnd(-6, 6), arc: 18, dur: 180 });
+}
+
+// Ultra-fast (~220ms) streaking card trail visible to ALL 4 players on give/give_all.
+function ser9aGiveAnim(fromSeat, toSeat, count = 1, card = null, fromPt = null, toPt = null) {
+  if (!fxLayer) return;
+  const from = fromPt || (fromSeat != null ? seatPos(fromSeat) : { x: FW / 2, y: FH - 130 });
+  const to = toPt || (toSeat != null ? seatPos(toSeat) : { x: FW / 2, y: 100 });
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dist = Math.max(24, Math.hypot(dx, dy));
+  const ang = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const n = Math.max(1, Math.min(4, Math.round(Number(count) || 1)));
+  sound.giveZip(toSeat != null ? panFor(toSeat) * 0.65 : 0);
+
+  // Sleek glowing streak line (~220ms)
+  const streak = document.createElement('div');
+  streak.className = 'give-streak';
+  streak.style.width = `${dist.toFixed(1)}px`;
+  streak.style.left = `${from.x.toFixed(1)}px`;
+  streak.style.top = `${(from.y - 3).toFixed(1)}px`;
+  streak.style.transform = `rotate(${ang.toFixed(1)}deg) scaleX(0)`;
+  fxLayer.appendChild(streak);
+  let streakDone = false;
+  const killStreak = () => {
+    if (streakDone) return;
+    streakDone = true;
+    if (streak.isConnected) streak.remove();
+  };
+  try {
+    const a = streak.animate(
+      [
+        { transform: `rotate(${ang.toFixed(1)}deg) scaleX(0.08)`, opacity: 0 },
+        { transform: `rotate(${ang.toFixed(1)}deg) scaleX(1)`, opacity: 0.95, offset: 0.35 },
+        { transform: `rotate(${ang.toFixed(1)}deg) scaleX(0.18) translateX(${(dist * 0.82).toFixed(1)}px)`, opacity: 0 },
+      ],
+      { duration: 220, easing: 'cubic-bezier(.16,.84,.3,1)', fill: 'forwards' }
+    );
+    a.onfinish = killStreak;
+    a.oncancel = killStreak;
+    setTimeout(killStreak, 300);
+  } catch {
+    setTimeout(killStreak, 220);
+  }
+
+  // Fleeting card ghosts streaking along the trail (~220ms)
+  for (let i = 0; i < n; i++) {
+    const el = card && i === 0 ? makeFlyFace(card, 52) : makeFlyBack(46);
+    el.classList.add('fast-steal', 'fast-give');
+    setTimeout(() => {
+      fly(el, from, to, {
+        rot0: ang * 0.15 + (i - 0.5) * 14,
+        rot1: ang * 0.08 + rnd(-12, 12),
+        arc: 14 + i * 7,
+        dur: 210 + i * 24,
+        scale0: 0.92,
+        scale1: 0.68,
+        easing: 'cubic-bezier(.18,.9,.32,1)',
+      });
+    }, i * 28);
+  }
+
+  // Crisp fleeting +N flash at midpoint
+  if (n > 1) {
+    const badge = document.createElement('div');
+    badge.className = 'give-count-flash';
+    badge.textContent = `+${count}`;
+    badge.style.left = `${(from.x + dx * 0.5).toFixed(1)}px`;
+    badge.style.top = `${(from.y + dy * 0.5).toFixed(1)}px`;
+    fxLayer.appendChild(badge);
+    const killBadge = () => { if (badge.isConnected) badge.remove(); };
+    try {
+      const ba = badge.animate(
+        [
+          { transform: 'translate(-50%,-50%) scale(.5)', opacity: 0 },
+          { transform: 'translate(-50%,-55%) scale(1.1)', opacity: 1, offset: 0.3 },
+          { transform: 'translate(-50%,-95%) scale(.9)', opacity: 0 },
+        ],
+        { duration: 360, easing: 'ease-out', fill: 'forwards' }
+      );
+      ba.onfinish = killBadge;
+      ba.oncancel = killBadge;
+      setTimeout(killBadge, 440);
+    } catch {
+      setTimeout(killBadge, 340);
+    }
+  }
 }
 
 function ser9aDeckSteal() {
   if (!ser9aReady()) return;
-  if (G.hands[0].length >= 16) {
+  const maxH = ser9aMaxFor(0);
+  if (G.hands[0].length >= maxH) {
     sound.error();
-    toast('Your hand is full (16 cards). Lay melds or throw.');
+    toast(`Your hand is full (${maxH} cards max in Ser9a). Lay melds or throw.`);
     return;
   }
   if (onlineMode()) {
@@ -1529,14 +1836,15 @@ function ser9aDeckSteal() {
   }
   const res = ser9aStealDeck(G, 0);
   if (!res.ok) return actionError(res);
+  cheatedSeats.add(0);
   adopt(res.state);
   pending = [];
   selected.clear();
   takeCacheState = null;
   const to = handSlotCenterId(G, res.card.id, []);
   ser9aFly(res.card, DECK, to, 'deck');
-  sound.pick();
-  G.msg = `You stole ${cardName(res.card)} from el carta. Your hand: ${G.hands[0].length} cards. You may throw any time now.`;
+  sound.steal(0.35);
+  G.msg = `You stole ${cardName(res.card)} from el carta (${G.hands[0].length}/${maxH}).`;
   render();
 }
 
@@ -1547,9 +1855,10 @@ function ser9aPileSteal() {
     toast('There is no thrown card to take.');
     return;
   }
-  if (G.hands[0].length >= 16) {
+  const maxH = ser9aMaxFor(0);
+  if (G.hands[0].length >= maxH) {
     sound.error();
-    toast('Your hand is full (16 cards). Lay melds or throw.');
+    toast(`Your hand is full (${maxH} cards max in Ser9a). Lay melds or throw.`);
     return;
   }
   if (onlineMode()) {
@@ -1558,26 +1867,29 @@ function ser9aPileSteal() {
   }
   const res = ser9aStealPile(G, 0);
   if (!res.ok) return actionError(res);
+  cheatedSeats.add(0);
   adopt(res.state);
   pending = [];
   selected.clear();
   takeCacheState = null;
   const to = handSlotCenterId(G, res.card.id, []);
   ser9aFly(res.card, { x: PILE.x, y: PILE.y }, to, 'pile');
-  sound.pick();
-  G.msg = `You stole ${cardName(res.card)} from the thrown pile. Your hand: ${G.hands[0].length} cards.`;
+  sound.steal(0);
+  G.msg = `You stole ${cardName(res.card)} from the pile (${G.hands[0].length}/${maxH}).`;
   render();
 }
 
 function ser9aStealFrom(seat) {
   if (!ser9aReady()) return;
+  if (isSeatKicked(seat)) return;
   if (seat !== 1 && seat !== 3) {
-    toast('You can only take from the player on your right or left.');
+    toast('You can only steal from the player on your right or left.');
     return;
   }
-  if (G.hands[0].length >= 16) {
+  const maxH = ser9aMaxFor(0);
+  if (G.hands[0].length >= maxH) {
     sound.error();
-    toast('Your hand is full (16 cards). Lay melds or throw.');
+    toast(`Your hand is full (${maxH} cards max in Ser9a). Lay melds or throw.`);
     return;
   }
   if (onlineMode()) {
@@ -1586,19 +1898,20 @@ function ser9aStealFrom(seat) {
   }
   const res = ser9aStealNeighbor(G, 0, seat);
   if (!res.ok) return actionError(res);
+  cheatedSeats.add(0);
   adopt(res.state);
   pending = [];
   selected.clear();
   takeCacheState = null;
   const to = handSlotCenterId(G, res.card.id, []);
   ser9aFly(res.card, seatPos(seat), to, 'neighbor');
-  sound.pick();
-  G.msg = `You took a card from ${NAMES[seat]}. Your hand: ${G.hands[0].length} cards.`;
+  sound.steal(panFor(seat));
+  G.msg = `You took a card from ${NAMES[seat]} (${G.hands[0].length}/${maxH}).`;
   render();
 }
 
 function ser9aGive(seat, card) {
-  if (!ser9aReady() || !card) return;
+  if (!ser9aReady() || !card || isSeatKicked(seat)) return;
   if (onlineMode()) {
     sendAction('ser9a-give', { to: seat, cardId: card.id });
     pending = pending.filter((id) => id !== card.id);
@@ -1609,16 +1922,16 @@ function ser9aGive(seat, card) {
   const from = handSlotCenterId(G, card.id, []);
   const res = ser9aGiveCard(G, 0, seat, card.id);
   if (!res.ok) return actionError(res);
+  cheatedSeats.add(0);
   adopt(res.state);
   pending = pending.filter((id) => id !== card.id);
   selected.clear();
-  ser9aFly(card, from, seatPos(seat), 'give');
-  sound.pick();
-  G.msg = `You gave ${cardName(card)} to ${NAMES[seat]}. Your hand: ${G.hands[0].length} cards.`;
+  ser9aGiveAnim(0, seat, 1, card, from, seatPos(seat));
+  G.msg = `You gave ${cardName(card)} to ${NAMES[seat]}. Your hand: ${G.hands[0].length}/${ser9aMaxFor(0)}.`;
   render();
 }
 
-// ---------- Ser9a private neighbour chat ----------
+// ---------- Dual Chat (Table + Direct, NO /name) & Ser9a Card Ask / Give All ----------
 
 const SUIT_WORDS = {
   '♥': 0, hearts: 0, heart: 0, h: 0,
@@ -1627,53 +1940,144 @@ const SUIT_WORDS = {
   '♠': 3, spades: 3, spade: 3, s: 3,
 };
 
-// "7♥", "7h", "7 of hearts", "Q♠" -> { r, s, text }.
+// "7♥", "7h", "7 of hearts", "Q♠" -> { r, s, code, text }.
 function parseCardRef(text) {
   const m = String(text || '').match(/(?:^|[^\w])(10|[2-9]|[ajqk])\s*(?:of\s*)?(♥|♦|♣|♠|hearts?|diamonds?|clubs?|spades?|[hdsc](?![a-z]))/i);
   if (!m) return null;
   const r = { a: 1, j: 11, q: 12, k: 13 }[m[1].toLowerCase()] || Number(m[1]);
   const s = SUIT_WORDS[m[2].toLowerCase()];
   if (!r || s == null) return null;
-  return { r, s, text: `${RANK_LABEL[r]}${SUIT_SYMBOL[s]}` };
+  const code = `${RANK_LABEL[r]}${SUIT_SYMBOL[s]}`;
+  return { r, s, code, label: code, text: code };
 }
 
-function ser9aNeighborByName(token) {
-  const key = String(token || '').toLowerCase().replace(/\s+/g, '');
-  if (!key) return null;
-  if (key === 'right' || key === 'yamin') return 1;
-  if (key === 'left' || key === 'yassar') return 3;
-  return [1, 3].find((seat) => {
-    const name = String(NAMES[seat] || '').toLowerCase();
-    const first = name.split(/\s+/)[0];
-    return key === name.replace(/\s+/g, '') || key === first;
-  }) || null;
+function normalizeAskCard(raw) {
+  if (!raw) return null;
+  const r = Number(raw.r ?? raw.rank) || 0;
+  const s = raw.s != null ? Number(raw.s) : (raw.suit != null ? Number(raw.suit) : -1);
+  if (r < 1 || r > 13 || s < 0 || s > 3) return null;
+  const code = raw.code || raw.label || `${RANK_LABEL[r]}${SUIT_SYMBOL[s]}`;
+  return { r, s, j: 0, code, label: code };
 }
 
-// A neighbour hands a card to you (private chat request or random give).
+function cardThumbHTML(card, w = 26) {
+  const norm = normalizeAskCard(card);
+  if (!norm) return '';
+  return `<div class="c card3d" style="${cardStyle(norm, w)}" aria-label="${escapeHTML(norm.code)}"></div>`;
+}
+
+// A neighbour hands a card to you (private direct chat request or Give All).
 function ser9aNeighborGive(target, card) {
   if (!ser9aReady() || !card) return { ok: false, error: { message: 'No card to give.' } };
-  if (G.hands[0].length >= 16) return { ok: false, error: { message: 'Your hand is full (16 cards).' } };
+  const maxH = ser9aMaxFor(0);
+  if (G.hands[0].length >= maxH) return { ok: false, error: { message: `Your hand is full (${maxH} cards max).` } };
   const res = ser9aGiveCard(G, target, 0, card.id);
   if (!res.ok) return res;
+  cheatedSeats.add(target);
   adopt(res.state);
   pending = pending.filter((id) => id !== res.card.id);
   selected.clear();
   takeCacheState = null;
   const to = handSlotCenterId(G, res.card.id, []);
-  ser9aFly(res.card, seatPos(target), to, 'give');
-  sound.pick();
-  G.msg = `${NAMES[target]} gave you ${cardName(res.card)}. Your hand: ${G.hands[0].length} cards.`;
+  ser9aGiveAnim(target, 0, 1, res.card, seatPos(target), to);
+  G.msg = `${NAMES[target]} gave you ${cardName(res.card)} (${G.hands[0].length}/${maxH}).`;
   return res;
 }
 
-// Private message to a neighbour: "/Sinek 7♥" asks if he holds it, and
-// "/Sinek give 7♥" / "/Sinek give random" asks the neighbour to hand it over.
-// The message only ever goes to that one neighbour and only to the two seats
-// beside you. A neighbour answers honestly whether he holds the card.
-function sendSer9aChat(text) {
-  if (!G || !G.ser9a) return;
-  const raw = String(text || '').trim();
-  if (!raw) return;
+function ser9aAskCard(toSeat, ref) {
+  if (!G || !G.ser9a || !ref || isSeatKicked(toSeat)) return;
+  const card = normalizeAskCard(ref);
+  if (!card) return;
+  if (onlineMode()) {
+    sendAction('ser9a_ask', { to: toSeat, card: { s: card.s, r: card.r } });
+    return;
+  }
+  const matches = (G.hands[toSeat] || []).filter((c) => !c.j && c.r === card.r && c.s === card.s);
+  activeAsk = {
+    askId: `local-${Date.now()}`,
+    from: 0,
+    to: toSeat,
+    fromName: NAMES[0] || 'You',
+    toName: NAMES[toSeat],
+    card,
+    role: 'asker',
+    canGiveAll: false,
+    matchCount: matches.length,
+    ts: Date.now(),
+  };
+  ser9aChat.push({ from: 0, to: toSeat, text: `Do you have ${card.code}?`, card, channel: 'direct', private: true });
+  if (matches.length) {
+    ser9aChat.push({
+      from: toSeat,
+      to: 0,
+      text: `Yes, I have ${matches.length}× ${card.code}.`,
+      card,
+      canGiveAll: true,
+      askId: activeAsk.askId,
+      channel: 'direct',
+      private: true,
+    });
+  } else {
+    ser9aChat.push({ from: toSeat, to: 0, text: `No, I don't have ${card.code}.`, card, channel: 'direct', private: true });
+  }
+  sound.whisper();
+  if (ser9aChat.length > 80) ser9aChat = ser9aChat.slice(-80);
+  render();
+}
+
+function ser9aGiveAll(askObj = activeAsk) {
+  if (!askObj || !G || !G.ser9a) return;
+  const card = normalizeAskCard(askObj.card);
+  if (!card) return;
+  if (onlineMode()) {
+    sendAction('give_all', {
+      askId: askObj.askId,
+      to: askObj.role === 'target' ? askObj.from : askObj.to,
+      card: { s: card.s, r: card.r },
+    });
+    activeAsk = null;
+    render();
+    return;
+  }
+  // Local mode: transfer all matching cards between target and asker (works both directions)
+  const giver = askObj.role === 'target' ? 0 : askObj.to;
+  const receiver = askObj.role === 'target' ? askObj.from : 0;
+  const matches = (G.hands[giver] || []).filter((c) => !c.j && c.r === card.r && c.s === card.s);
+  if (!matches.length) {
+    toast(`No ${card.code} left to give.`);
+    activeAsk = null;
+    render();
+    return;
+  }
+  const maxR = ser9aMaxFor(receiver);
+  let moved = 0;
+  for (const c of matches) {
+    if (G.hands[receiver].length >= maxR) break;
+    const res = ser9aGiveCard(G, giver, receiver, c.id);
+    if (!res.ok) break;
+    adopt(res.state);
+    moved++;
+  }
+  if (moved > 0) {
+    cheatedSeats.add(giver);
+    pending = [];
+    selected.clear();
+    takeCacheState = null;
+    ser9aGiveAnim(giver, receiver, moved, card);
+    ser9aChat.push({ from: giver, to: receiver, text: `Sent ${moved}× ${card.code}`, card, channel: 'direct', private: true });
+    G.msg = `${NAMES[giver]} gave ${moved}× ${card.code} to ${NAMES[receiver]}.`;
+  } else {
+    sound.error();
+    toast(`${NAMES[receiver]}'s hand is full (${maxR} max).`);
+  }
+  activeAsk = null;
+  render();
+}
+
+// Dual Chat sender: NO `/name` needed! Pick Table or Direct tab + player pill.
+function sendDualChat(text) {
+  const body = String(text || '').trim().slice(0, 240);
+  if (!body) return;
   const clear = () => {
     const el = document.getElementById('chat-input');
     if (el) {
@@ -1681,79 +2085,56 @@ function sendSer9aChat(text) {
       el.focus({ preventScroll: true });
     }
   };
-  const m = raw.match(/^\/([^\s]+)\s*(.*)$/);
-  if (!m) {
-    toast('Start with / and the name of the player on your right or left.');
-    return;
-  }
-  const target = ser9aNeighborByName(m[1]);
-  if (!target) {
-    toast('You can only talk to the player on your right or left.');
-    return;
-  }
-  const body = m[2].trim();
-  ser9aTarget = target;
-  if (!body) {
+  if (chatMode === 'table') {
+    if (onlineMode()) {
+      if (!online.ws || online.ws.readyState !== WebSocket.OPEN) return;
+      try {
+        online.ws.send(JSON.stringify({ type: 'chat', channel: 'table', text: body }));
+      } catch {}
+    } else {
+      tableChat.push({ seat: 0, name: NAMES[0] || 'You', text: body, channel: 'table', private: false });
+      if (tableChat.length > 80) tableChat = tableChat.slice(-80);
+      sound.click();
+    }
     clear();
     render();
     return;
+  }
+  // Direct chat mode (no /name required!)
+  let target = ser9aTarget;
+  if (target < 1 || target > 3 || isSeatKicked(target)) {
+    target = [1, 2, 3].find((s) => !isSeatKicked(s)) || 1;
+    ser9aTarget = target;
   }
   if (onlineMode()) {
     if (!online.ws || online.ws.readyState !== WebSocket.OPEN) return;
     try {
-      online.ws.send(JSON.stringify({ type: 'chat', text: body, to: target }));
+      online.ws.send(JSON.stringify({ type: 'chat', channel: 'direct', to: target, text: body }));
     } catch {}
+    const ref = G && G.ser9a ? parseCardRef(body) : null;
+    if (ref) {
+      sendAction('ser9a_ask', { to: target, card: { s: ref.s, r: ref.r } });
+    }
     clear();
     render();
     return;
   }
-  const first = (NAMES[target] || '').split(/\s+/)[0] || 'right';
-  const botSays = (reply) => ser9aChat.push({ from: target, to: 0, text: reply });
-  ser9aChat.push({ from: 0, to: target, text: body });
-  const giveMatch = body.match(/^(?:give(?:\s+me)?|send(?:\s+me)?|hand(?:\s+me)?)\b\s*(.*)$/i);
-  const ref = parseCardRef(giveMatch ? giveMatch[1] : body);
-  if (giveMatch) {
-    const rest = giveMatch[1].trim();
-    const targetHand = G.hands[target] || [];
-    const wantsRandom = /^(?:random|any|anything|any\s*card|one|a\s*card|card|me\s+a\s+card|me\s+one)?$/i.test(rest);
-    if (wantsRandom) {
-      if (!targetHand.length) botSays('I have no cards.');
-      else if (G.hands[0].length >= 16) botSays('Your hand is full (16 cards).');
-      else {
-        const card = targetHand[Math.floor(Math.random() * targetHand.length)];
-        const gv = ser9aNeighborGive(target, card);
-        if (gv.ok) botSays(`Here is ${cardName(card)}.`);
-        else botSays(gv.error.message);
-      }
-    } else if (!ref) {
-      botSays(`Which card? Write /${first} give 7♥ or /${first} give random.`);
-    } else {
-      const card = targetHand.find((c) => !c.j && c.r === ref.r && c.s === ref.s);
-      if (!card) botSays(`No, I do not have ${ref.text}.`);
-      else if (G.hands[0].length >= 16) botSays('Your hand is full (16 cards).');
-      else {
-        const gv = ser9aNeighborGive(target, card);
-        if (gv.ok) botSays(`Here is ${ref.text}.`);
-        else botSays(gv.error.message);
-      }
-    }
-  } else if (ref) {
-    const has = (G.hands[target] || []).some((c) => !c.j && c.r === ref.r && c.s === ref.s);
-    botSays(
-      has
-        ? `Yes, I have ${ref.text}. Ask /${first} give ${ref.text} if you want it.`
-        : `No, I do not have ${ref.text}.`
-    );
-  } else {
-    botSays('Ok.');
+  // Local/offline direct chat
+  const ref = G && G.ser9a ? parseCardRef(body) : null;
+  if (ref) {
+    ser9aAskCard(target, ref);
+    clear();
+    return;
   }
+  ser9aChat.push({ from: 0, to: target, text: body, channel: 'direct', private: true });
+  ser9aChat.push({ from: target, to: 0, text: 'Got it! Ask a card like 7♥ or Q♠.', channel: 'direct', private: true });
+  sound.whisper();
   if (ser9aChat.length > 80) ser9aChat = ser9aChat.slice(-80);
   clear();
   render();
 }
 
-// Bots also steal from el carta, the thrown pile and their neighbours, and
-// use the el-carta out-of-turn throw license, in Ser9a mode.
+// Bots also steal (up to 18/19 limit) in Ser9a mode, skipping kicked seats.
 function scheduleSer9aBot() {
   if (!G || !G.ser9a || onlineMode() || ser9aBotTimer) return;
   const g = G;
@@ -1765,59 +2146,42 @@ function scheduleSer9aBot() {
       scheduleSer9aBot();
       return;
     }
-    const seats = [1, 2, 3].filter((x) => G.hands[x].length < 16);
-    if (seats.length && Math.random() < 0.8) {
+    const seats = [1, 2, 3].filter((x) => !isSeatKicked(x) && G.hands[x].length < ser9aMaxFor(x));
+    if (seats.length && Math.random() < 0.72) {
       const seat = seats[Math.floor(Math.random() * seats.length)];
       const canDeck = G.stock.length > 0 || G.pile.length > 0;
       const canPile = G.pile.length > 0;
       const neighbours = [1, -1]
         .map((d) => (seat + d + 4) % 4)
-        .filter((v) => G.hands[v] && G.hands[v].length > 0);
+        .filter((v) => !isSeatKicked(v) && G.hands[v] && G.hands[v].length > 0);
       const roll = Math.random();
-      const victim = neighbours.length && roll < 0.38 ? neighbours[Math.floor(Math.random() * neighbours.length)] : null;
+      const victim = neighbours.length && roll < 0.36 ? neighbours[Math.floor(Math.random() * neighbours.length)] : null;
       let res = null;
       if (victim != null) {
         res = ser9aStealNeighbor(G, seat, victim);
         if (res.ok) {
+          cheatedSeats.add(seat);
           adopt(res.state);
           ser9aFly(res.card, seatPos(victim), seatPos(seat), 'neighbor');
         }
       } else if (canDeck && Math.random() < 0.62) {
         res = ser9aStealDeck(G, seat);
         if (res.ok) {
+          cheatedSeats.add(seat);
           adopt(res.state);
           ser9aFly(res.card, DECK, seatPos(seat), 'deck');
         }
       } else if (canPile) {
         res = ser9aStealPile(G, seat);
         if (res.ok) {
+          cheatedSeats.add(seat);
           adopt(res.state);
           ser9aFly(res.card, { x: PILE.x, y: PILE.y }, seatPos(seat), 'pile');
-        }
-      } else if (canDeck) {
-        res = ser9aStealDeck(G, seat);
-        if (res.ok) {
-          adopt(res.state);
-          ser9aFly(res.card, DECK, seatPos(seat), 'deck');
         }
       }
       if (res && res.ok) {
         takeCacheState = null;
         render();
-        // A bot that stole from el carta may use its out-of-turn throw too.
-        if (G.ser9aStole === seat && G.turn !== seat && Math.random() < 0.3) {
-          const normals = G.hands[seat].filter((c) => !c.j);
-          if (normals.length) {
-            const card = normals[Math.floor(Math.random() * normals.length)];
-            const th = ser9aThrow(G, seat, card.id);
-            if (th.ok) {
-              const flash = `${NAMES[seat]} stole from el carta and threw ${cardName(th.card)}.${th.deuxieme ? ' Deuxième!' : ''}`;
-              finishThrowUI(th, seat, seatPos(seat), flash);
-              scheduleSer9aBot();
-              return;
-            }
-          }
-        }
       }
     }
     scheduleSer9aBot();
@@ -1982,10 +2346,15 @@ function onPointerDown(e) {
   const el = e.target.closest('[data-drag]');
   if (!el) return;
   const kind = el.dataset.drag;
-  // Hand cards can always be picked up, reordered and multi-selected, even
-  // while another seat is playing; only rule actions require your turn. In
-  // Ser9a mode el carta can be dragged at any time.
-  if (G.turn !== 0 && kind !== 'hand' && kind !== 'pending' && !(G.ser9a && kind === 'stock')) return;
+  // Strict turn gating: hand cards can always be reordered/selected,
+  // but drawing from el carta is strictly gated to your own turn.
+  if (G.turn !== 0 && kind !== 'hand' && kind !== 'pending') {
+    if (kind === 'stock') {
+      sound.error();
+      toast(`Wait for your turn (${NAMES[G.turn]} is playing).`);
+    }
+    return;
+  }
   let card = null;
   let cards = [];
   if (kind === 'stock') {
@@ -2074,6 +2443,12 @@ window.addEventListener('pointerup', (e) => {
     const z = zoneAt(e.clientX, e.clientY);
     const zname = z ? z.dataset.zone : null;
     if (!d.moved || zname === 'hand') {
+      if (!humanTurnReady()) {
+        sound.error();
+        toast(`Wait for your turn (${NAMES[G.turn]} is playing).`);
+        render();
+        return;
+      }
       if (G.ser9a && ser9aReady()) ser9aDeckSteal();
       else humanDraw();
     } else render();
@@ -2281,19 +2656,33 @@ function stockLeft() {
 
 function chipHTML(i) {
   const playing = G.phase === 'play';
-  const active = G.turn === i && !G.over && !G.showResult && !G.jokerPlan;
+  const kicked = isSeatKicked(i);
+  const active = !kicked && G.turn === i && !G.over && !G.showResult && !G.jokerPlan;
   const cls = i === 1 ? 'seat1' : i === 2 ? 'seat2' : 'seat3';
   const n = countFor(i);
+  const maxH = G.ser9a ? ser9aMaxFor(i) : 0;
+  const isJarey = G.dealer === i;
+  const countCls = G.ser9a && n >= maxH ? 'at-max' : G.ser9a && n >= maxH - 1 ? 'near-max' : '';
   const steal =
-    G.ser9a && !(onlineMode() && online.spectator) && (i === 1 || i === 3) && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult
-      ? `<button class="steal-btn" data-action="ser9a-steal" data-seat="${i}" title="Take a card from ${escapeHTML(NAMES[i])}" aria-label="Steal a card from ${escapeHTML(NAMES[i])}">✋</button>`
+    !kicked && G.ser9a && !(onlineMode() && online.spectator) && (i === 1 || i === 3) && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult
+      ? `<button class="steal-btn" data-action="ser9a-steal" data-seat="${i}" title="Steal a card from ${escapeHTML(NAMES[i])}" aria-label="Steal a card from ${escapeHTML(NAMES[i])}">✋</button>`
       : '';
-  return `<div class="chip ${cls} ${active && playing ? 'active' : ''}" data-seat="${i}">
-    <div class="avatar">${escapeHTML(NAMES[i][0] || '?')}</div>
+  const votes = kickVoteCount(i);
+  const votedMe = hasMyKickVote(i);
+  const canKick = !kicked && !(onlineMode() && online.spectator) && playing && !G.over;
+  const kickBtn = canKick
+    ? `<button class="kick-btn ${votes > 0 ? 'has-vote' : ''} ${votedMe && onlineMode() ? 'voted-by-me' : ''}" data-action="vote-kick" data-seat="${i}" ${votedMe && onlineMode() ? 'disabled' : ''} title="${votes > 0 ? `Confirm kick vote (${votes}/2)` : `Vote to kick ${escapeHTML(NAMES[i])}`}" aria-label="Vote to kick ${escapeHTML(NAMES[i])} (${votes}/2)">${votes > 0 ? `Kick ${votes}/2` : 'Kick'}</button>`
+    : '';
+  return `<div class="chip ${cls} ${active && playing ? 'active' : ''} ${kicked ? 'kicked' : ''}" data-seat="${i}">
+    <div class="avatar">${escapeHTML((NAMES[i] || '?')[0])}</div>
     <div class="chip-txt">
-      <div class="chip-name">${escapeHTML(NAMES[i])}</div>
-      <span class="chip-count">${n} card${n === 1 ? '' : 's'}</span>
+      <div class="chip-name">${escapeHTML(NAMES[i])}${kicked ? '<span class="chip-kicked-tag">Out</span>' : ''}</div>
+      <div class="chip-meta">
+        <span class="chip-count ${countCls}">${G.ser9a ? `${n}/${maxH}` : `${n} card${n === 1 ? '' : 's'}`}</span>
+        ${isJarey ? '<span class="jarey-pill">Jarey</span>' : ''}
+      </div>
     </div>
+    ${kickBtn}
     ${steal}
   </div>`;
 }
@@ -2301,13 +2690,20 @@ function chipHTML(i) {
 function youChipHTML() {
   const playing = G.phase === 'play';
   const watching = onlineMode() && online.spectator;
-  const active = G.turn === 0 && !G.over && !G.showResult && !G.jokerPlan;
+  const kicked = isSeatKicked(0);
+  const active = !kicked && G.turn === 0 && !G.over && !G.showResult && !G.jokerPlan;
   const n = countFor(0);
-  return `<div class="chip you ${watching ? 'watching' : ''} ${active && playing ? 'active' : ''}" data-seat="0">
+  const maxH = G.ser9a ? ser9aMaxFor(0) : 0;
+  const isJarey = G.dealer === 0;
+  const countCls = G.ser9a && n >= maxH ? 'at-max' : G.ser9a && n >= maxH - 1 ? 'near-max' : '';
+  return `<div class="chip you ${watching ? 'watching' : ''} ${active && playing ? 'active' : ''} ${kicked ? 'kicked' : ''}" data-seat="0">
     <div class="avatar">${escapeHTML((NAMES[0] || 'Y')[0])}</div>
     <div class="chip-txt">
-      <div class="chip-name">${escapeHTML(NAMES[0] || 'You')}</div>
-      <span class="chip-count">${n} card${n === 1 ? '' : 's'}</span>
+      <div class="chip-name">${escapeHTML(NAMES[0] || 'You')}${kicked ? '<span class="chip-kicked-tag">Out</span>' : ''}</div>
+      <div class="chip-meta">
+        <span class="chip-count ${countCls}">${G.ser9a ? `${n}/${maxH}` : `${n} card${n === 1 ? '' : 's'}`}</span>
+        ${isJarey ? '<span class="jarey-pill">Jarey</span>' : ''}
+      </div>
     </div>
   </div>`;
 }
@@ -2506,16 +2902,17 @@ function scoresHTML() {
   const snap = scoreHistoryIndex >= 0 && scoreHistoryIndex < total ? scoreHistory[scoreHistoryIndex] : null;
   const scores = snap ? snap.scores : G.scores;
   const rows = NAMES.map((n, i) => {
-    const active = !snap && G.turn === i && !G.over && !G.showResult;
+    const kicked = isSeatKicked(i);
+    const active = !snap && !kicked && G.turn === i && !G.over && !G.showResult;
     const delta = snap && snap.add && snap.add[i] ? snap.add[i] : 0;
     const base = snap ? scores[i] - delta : scores[i];
     const deltaTag = delta ? `<em>+${delta}</em>` : '';
-    return `<div class="row ${active ? 'active' : ''}"><span>${escapeHTML(n)}</span><span>${base}${deltaTag} ${'✕'.repeat(xMarks(scores[i]))}</span></div>`;
+    return `<div class="row ${active ? 'active' : ''} ${kicked ? 'kicked' : ''}"><span>${escapeHTML(n)}${kicked ? '<span class="rachma-kicked-badge">Kicked</span>' : ''}</span><span>${base}${deltaTag} ${'✕'.repeat(xMarks(scores[i]))}</span></div>`;
   }).join('');
   return `<div class="scores-paper">
     <div class="scores-head">
       <button class="score-arrow" data-action="score-prev" ${total ? '' : 'disabled'} aria-label="Previous round scores">‹</button>
-      <h3>Scores${snap ? `<small>Round ${snap.round}</small>` : ''}</h3>
+      <h3>Rachma${snap ? `<small>Round ${snap.round}</small>` : ''}</h3>
       <button class="score-arrow" data-action="score-next" ${scoreHistoryIndex >= 0 ? '' : 'disabled'} aria-label="${scoreHistoryIndex >= 0 && scoreHistoryIndex < total - 1 ? 'Next round scores' : 'Back to live scores'}">›</button>
     </div>
     ${rows}
@@ -2677,8 +3074,9 @@ function resultHTML() {
     : `${escapeHTML(NAMES[G.winner])} — Farcha!`;
   const rows = NAMES.map((n, i) => {
     const add = G.add[i];
+    const kicked = isSeatKicked(i);
     const marks = '✕'.repeat(xMarks(G.scores[i]));
-    return `<div><span>${escapeHTML(n)}${i === G.winner ? ' · Farcha (0)' : G.opened[i] ? ' · Kaf' : ' · did not open (100)'}</span><span>+${add} = <b>${G.scores[i]}</b> ${marks}</span></div>`;
+    return `<div class="${kicked ? 'kicked' : ''}"><span>${escapeHTML(n)}${kicked ? ' · Kicked' : i === G.winner ? ' · Farcha (0)' : G.opened[i] ? ' · Kaf' : ' · did not open (100)'}</span><span>+${add} = <b>${G.scores[i]}</b> ${marks}</span></div>`;
   }).join('');
   let buttons;
   if (onlineMode()) {
@@ -2707,58 +3105,106 @@ function resultHTML() {
   </div>`;
 }
 
-function chatHTML() {
-  if (!online.room) return '';
-  const lines = online.chat
-    .filter((m) => !m.private)
-    .slice(-40)
-    .map((m) => {
-      const mine = !online.spectator && m.seat === 0;
-      const who = m.name || (m.seat < 0 ? 'Guest' : NAMES[m.seat] || 'Guest');
-      return `<div class="chat-line${mine ? ' mine' : ''}"><b>${escapeHTML(who)}</b><span>${escapeHTML(m.text || '')}</span></div>`;
-    })
-    .join('');
-  return `<div class="chat" id="chat-panel">
-    <div class="chat-log" id="chat-log">${lines || '<p class="chat-empty">Table talk…</p>'}</div>
-    <form class="chat-form" data-chat-form>
-      <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="Say something…" aria-label="Chat message">
-      <button type="submit" class="chat-send" aria-label="Send">➤</button>
-    </form>
+function ser9aAskBannerHTML() {
+  if (!activeAsk || !G || !G.ser9a || (onlineMode() && online.spectator)) return '';
+  const card = normalizeAskCard(activeAsk.card);
+  if (!card) return '';
+  // Strictly private: show only to asker (role === 'asker' / from === 0) and target (role === 'target' / to === 0).
+  const isAsker = activeAsk.role === 'asker' || activeAsk.from === 0;
+  const isTarget = activeAsk.role === 'target' || activeAsk.to === 0;
+  if (!isAsker && !isTarget) return '';
+  const showGiveBtn = isTarget ? !!activeAsk.canGiveAll : (activeAsk.canGiveAll || activeAsk.matchCount > 0);
+  const title = isTarget
+    ? `${escapeHTML(activeAsk.fromName || NAMES[activeAsk.from] || 'Player')} asked for ${escapeHTML(card.code)}`
+    : `Asked ${escapeHTML(activeAsk.toName || NAMES[activeAsk.to] || 'Player')} for ${escapeHTML(card.code)}`;
+  const sub = isTarget
+    ? (activeAsk.matchCount > 0 ? `You have ${activeAsk.matchCount}× ${escapeHTML(card.code)}.` : `You don't hold ${escapeHTML(card.code)}.`)
+    : (onlineMode() ? 'Waiting for their reply…' : (activeAsk.matchCount > 0 ? `They have ${activeAsk.matchCount}×!` : `They don't have it.`));
+  return `<div class="ser9a-ask-banner" role="status" aria-live="polite">
+    <div class="ser9a-ask-card">${cardThumbHTML(card, 38)}</div>
+    <div class="ser9a-ask-body">
+      <div class="ser9a-ask-title">${title}</div>
+      <div class="ser9a-ask-sub">${sub}</div>
+      <div class="ser9a-ask-actions">
+        ${showGiveBtn && !onlineMode() ? `<button type="button" class="btn-give-all" data-action="ser9a-give-all">Give All (${escapeHTML(card.code)})</button>` : ''}
+        ${showGiveBtn && onlineMode() && isTarget ? `<button type="button" class="btn-give-all" data-action="ser9a-give-all">Give All (${activeAsk.matchCount || 1})</button>` : ''}
+        <button type="button" class="btn-ask-dismiss" data-action="ser9a-ask-dismiss">Close</button>
+      </div>
+    </div>
   </div>`;
 }
 
-// Private neighbour chat for Ser9a mode. One conversation at a time: the
-// player on the right or the player on the left. Online, the server only
-// relays whispers between the two neighbours involved.
-function ser9aChatHTML() {
-  if (ser9aTarget !== 1 && ser9aTarget !== 3) ser9aTarget = 1;
-  const source = onlineMode()
-    ? online.chat.filter((m) => m.private).map((m) => ({ from: m.seat, to: m.to, text: m.text }))
-    : ser9aChat;
-  const lines = source
-    .filter((m) => (m.from === 0 && m.to === ser9aTarget) || (m.from === ser9aTarget && m.to === 0))
-    .slice(-30)
-    .map((m) => {
-      const who = m.from === 0 ? 'You' : NAMES[m.from];
-      const text = m.from === 0 ? `to ${NAMES[m.to]}: ${m.text}` : m.text;
-      return `<div class="chat-line${m.from === 0 ? ' mine' : ''}"><b>${escapeHTML(who)}</b><span>${escapeHTML(text)}</span></div>`;
-    })
-    .join('');
-  const first = (NAMES[ser9aTarget] || '').split(/\s+/)[0] || 'right';
-  return `<div class="chat ser9a-chat" id="chat-panel" aria-label="Private chat with your neighbour">
-    <div class="ser9a-tabs">
-      <button class="ser9a-tab ${ser9aTarget === 3 ? 'is-on' : ''}" data-action="ser9a-chat-left" title="Private chat with ${escapeHTML(NAMES[3])}">◀ ${escapeHTML(NAMES[3])}</button>
-      <button class="ser9a-tab ${ser9aTarget === 1 ? 'is-on' : ''}" data-action="ser9a-chat-right" title="Private chat with ${escapeHTML(NAMES[1])}">${escapeHTML(NAMES[1])} ▶</button>
-    </div>
-    <div class="chat-log" id="chat-log">${lines || `<p class="chat-empty">Whisper to ${escapeHTML(NAMES[ser9aTarget])}. Write /${escapeHTML(first)} 7♥ to ask about a card, or /${escapeHTML(first)} give 7♥.</p>`}</div>
+// Unified Dual-Mode Chat Dock: Table Chat (all 4) + Direct Chat (pick player pill, NO /name).
+function dualChatHTML() {
+  if (onlineMode() && online.spectator && chatMode === 'direct') chatMode = 'table';
+  if (ser9aTarget < 1 || ser9aTarget > 3 || isSeatKicked(ser9aTarget)) {
+    ser9aTarget = [1, 2, 3].find((s) => !isSeatKicked(s)) || 1;
+  }
+  const canDirect = !(onlineMode() && online.spectator);
+  const modesHTML = `<div class="chat-modes" role="tablist" aria-label="Chat channel">
+    <button type="button" role="tab" aria-selected="${chatMode === 'table'}" class="chat-mode-btn ${chatMode === 'table' ? 'is-on' : ''}" data-action="chat-mode-table">Table (4)</button>
+    ${canDirect ? `<button type="button" role="tab" aria-selected="${chatMode === 'direct'}" class="chat-mode-btn ${chatMode === 'direct' ? 'is-on' : ''}" data-action="chat-mode-direct">Direct</button>` : ''}
+  </div>`;
+
+  let pillsHTML = '';
+  let linesHTML = '';
+  let placeholder = 'Message all 4 players…';
+
+  if (chatMode === 'direct' && canDirect) {
+    pillsHTML = `<div class="direct-pills">${[1, 2, 3].map((s) => {
+      const k = isSeatKicked(s);
+      return `<button type="button" class="direct-pill ${ser9aTarget === s ? 'is-on' : ''} ${k ? 'is-kicked' : ''}" data-action="direct-target" data-seat="${s}" title="Direct chat with ${escapeHTML(NAMES[s])}">${escapeHTML(NAMES[s])}</button>`;
+    }).join('')}</div>`;
+    const src = onlineMode()
+      ? online.chat.filter((m) => m.private || m.channel === 'direct').map((m) => ({
+          from: m.seat,
+          to: m.to,
+          text: m.text,
+          card: m.card,
+          canGiveAll: m.canGiveAll,
+          askId: m.askId,
+        }))
+      : ser9aChat;
+    const filtered = src.filter((m) => (m.from === 0 && m.to === ser9aTarget) || (m.from === ser9aTarget && m.to === 0));
+    linesHTML = filtered.slice(-30).map((m) => {
+      const mine = m.from === 0;
+      const who = mine ? 'You' : (NAMES[m.from] || 'Player');
+      const cardHtml = m.card ? `<div class="chat-ask-chip">${cardThumbHTML(m.card, 20)}<span>${escapeHTML(m.card.code || m.card.label || '')}</span></div>` : '';
+      const giveBtn = m.canGiveAll && m.card && (!onlineMode() || m.from !== 0)
+        ? `<button type="button" class="chat-give-btn" data-action="ser9a-give-all" ${m.askId ? `data-ask-id="${escapeHTML(m.askId)}"` : ''}>Give All</button>`
+        : '';
+      return `<div class="chat-line is-direct${mine ? ' mine' : ''}"><b>${escapeHTML(who)}</b><span>${escapeHTML(m.text || '')}</span>${cardHtml}${giveBtn}</div>`;
+    }).join('');
+    if (!linesHTML) {
+      linesHTML = `<p class="chat-empty">${G && G.ser9a ? `Direct to ${escapeHTML(NAMES[ser9aTarget])}. Type a card like 7♥ or Q♠ to ask!` : `Direct message to ${escapeHTML(NAMES[ser9aTarget])}…`}</p>`;
+    }
+    placeholder = G && G.ser9a ? `Ask ${NAMES[ser9aTarget]} (e.g. 7♥) or chat…` : `Direct to ${NAMES[ser9aTarget]}…`;
+  } else {
+    const src = onlineMode() ? online.chat.filter((m) => !m.private && m.channel !== 'direct') : tableChat;
+    linesHTML = src.slice(-40).map((m) => {
+      const mine = !online.spectator && m.seat === 0;
+      const who = m.name || (m.seat < 0 ? 'Guest' : NAMES[m.seat] || 'Guest');
+      return `<div class="chat-line${mine ? ' mine' : ''}"><b>${escapeHTML(who)}</b><span>${escapeHTML(m.text || '')}</span></div>`;
+    }).join('');
+    if (!linesHTML) linesHTML = '<p class="chat-empty">Table chat (all 4 players)…</p>';
+  }
+
+  return `<div class="chat dual-chat" id="chat-panel" aria-label="Game chat">
+    ${modesHTML}
+    ${pillsHTML}
+    <div class="chat-log" id="chat-log">${linesHTML}</div>
     <form class="chat-form" data-chat-form>
-      <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="/${escapeHTML(first)} message" aria-label="Private message to your neighbour">
+      <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="${escapeHTML(placeholder)}" aria-label="Chat message">
       <button type="submit" class="chat-send" aria-label="Send">➤</button>
     </form>
   </div>`;
 }
 
 function gameHTML() {
+  const myTurn = humanTurnReady();
+  const deckDisabled = G.phase === 'play' && !myTurn;
+  const pileDisabled = G.phase === 'play' && (!myTurn || G.deuxieme);
+  const myMax = G.ser9a ? ser9aMaxFor(0) : 15;
   return `<div class="frame-bg" aria-hidden="true"></div>
     ${controlsHTML()}
     ${chipHTML(1)}${chipHTML(2)}${chipHTML(3)}${youChipHTML()}
@@ -2766,17 +3212,18 @@ function gameHTML() {
     ${fansHTML()}
     ${feltMeldsHTML()}
     ${timerHTML()}
-    <div class="zone pile ${G.deuxieme ? 'locked' : ''}" data-zone="pile" data-action="take-pile" title="${G.deuxieme ? 'Deuxième: this card cannot be taken' : 'Thrown pile'}"></div>
+    <div class="zone pile ${G.deuxieme ? 'locked' : ''} ${pileDisabled ? 'is-disabled' : ''}" data-zone="pile" data-action="take-pile" title="${G.deuxieme ? 'Deuxième: this card cannot be taken' : myTurn ? 'Thrown pile' : 'Wait for your turn'}"></div>
     ${pileHTML()}
     ${G.deuxieme && G.pile.length ? `<div class="deux-badge" role="status" aria-live="polite"><b>Deuxième</b><span>the thrown card is locked</span></div>` : ''}
     ${meldslotsHTML()}
     ${counterHTML()}
-    ${G.ser9a ? '<div class="ser9a-badge" title="Ser9a stealing mode"><b>Ser9a</b><span>stealing mode</span></div>' : ''}
+    ${G.ser9a ? `<div class="ser9a-badge ${G.dealer === 0 ? 'cheating-max' : ''}" title="Ser9a stealing mode (max ${myMax} cards)"><b>Ser9a</b><span>${myMax} max · ${G.dealer === 0 ? 'Jarey' : 'Player'}</span></div>` : ''}
     <div class="zone hand" data-zone="hand"></div>
     ${handHTML()}
-    <div class="deck-stack ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${G.ser9a ? 'Ser9a: drag el carta at any time to steal the top card' : stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
+    <div class="deck-stack ${deckDisabled ? 'is-disabled' : ''} ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${!myTurn && G.phase === 'play' ? 'Wait for your turn' : stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
     ${scoresHTML()}
-    ${G.ser9a && !(onlineMode() && online.spectator) ? ser9aChatHTML() : chatHTML()}
+    ${dualChatHTML()}
+    ${ser9aAskBannerHTML()}
     ${online.spectator ? `<div class="watchbar">Watching table ${escapeHTML(online.room?.code || '')} · <button class="watch-leave" data-action="online-leave">Leave</button></div>` : ''}
     ${G.phase === 'frich' && G.frich && !online.spectator ? frichHTML() : ''}
     ${G.jokerPlan ? jokerHTML() : ''}
@@ -2829,7 +3276,7 @@ const HELP_ROWS = [
   ],
   [
     'Ser9a mode',
-    'Turn Ser9a on in Settings or in an online room before the deal. Drag el carta or tap the thrown pile at any time to steal, even out of turn: your hand goes 14 → 15 or 15 → 16 and the other hand goes down. Tap ✋ on a neighbour’s name plate, or drop a card on it, to take from or give to the player on your right or left. After a steal from el carta you may throw at any time until you do. Deuxième is announced on the table when a thrown card is locked. Whisper with /Name: /Sinek 7♥ asks if he has it, /Sinek give 7♥ or /Sinek give random asks for the card. Only you and that neighbour see private whispers.',
+    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). Turns remain strictly gated for draw, take, throw, and meld. Use the Dual Chat dock (Table or Direct — no /name needed!) to ask any opponent for a card and use the private Give All button. Vote-to-Kick ejects a suspect at 2 YES votes with an Among Us style reveal.',
   ],
 ];
 
@@ -2903,7 +3350,7 @@ function settingsHTML(onlineHost = false) {
       <p class="set-hint">Score needed for the first Man3a. Every next Man3a is that value + 1. Drag the slider or scroll it with the mouse wheel.</p>
     </div>
     ${toggle('frichEveryRound', 'Frich vote every round', 'All four “yes” cancels the deal in every round, not only round 1.', SETTINGS.frichEveryRound)}
-    ${toggle('ser9a', 'Ser9a stealing mode', 'Cheat table: steal from el carta, the thrown pile or a neighbour, throw out of turn after a deck steal, and whisper to your neighbours with /Name.', SETTINGS.ser9a)}
+    ${toggle('ser9a', 'Ser9a stealing mode', 'Hand limit 18 (normal) / 19 (Jarey), Dual Direct Chat with card asks & private Give All, plus Vote-to-Kick.', SETTINGS.ser9a)}
     <p class="set-note">${onlineHost ? 'Changes update this online room for everyone before the deal.' : 'Changes apply to the next local match (you against Sinek, Am Salah and Khalti Zohra). Online tables use the room settings set by the host.'}</p>
   </div>`;
 }
@@ -3285,6 +3732,14 @@ function goMenu() {
   enterIds = new Set();
   enterDelay = new Map();
   enterFrom = new Map();
+  online.chat = [];
+  ser9aChat = [];
+  tableChat = [];
+  activeAsk = null;
+  kickVotes = {};
+  kickedSeats = new Set();
+  cheatedSeats = new Set();
+  hideEjection();
   clearFlyCards();
   if (fxLayer) fxLayer.innerHTML = '';
   if (drag) {
@@ -3527,6 +3982,14 @@ function leaveOnline(removeToken = true) {
   enterIds = new Set();
   enterDelay = new Map();
   enterFrom = new Map();
+  online.chat = [];
+  ser9aChat = [];
+  tableChat = [];
+  activeAsk = null;
+  kickVotes = {};
+  kickedSeats = new Set();
+  cheatedSeats = new Set();
+  hideEjection();
   clearFlyCards();
   if (fxLayer) fxLayer.innerHTML = '';
   cancelDrag();
@@ -3591,17 +4054,7 @@ function onlineSetGoal(goal) {
 }
 
 function sendChat(text) {
-  const t = String(text || '').trim().slice(0, 240);
-  if (!t) return;
-  if (!online.ws || online.ws.readyState !== WebSocket.OPEN) return;
-  try {
-    online.ws.send(JSON.stringify({ type: 'chat', text: t }));
-  } catch {}
-  const input = document.getElementById('chat-input');
-  if (input) {
-    input.value = '';
-    input.focus({ preventScroll: true });
-  }
+  sendDualChat(text);
 }
 
 function copyText(text, done) {
@@ -3631,17 +4084,115 @@ function handleOnlineMessage(msg) {
   if (msg.type === 'state') return handleOnlineState(msg);
   if (msg.type === 'spectator') return handleOnlineSpectator(msg);
   if (msg.type === 'chat') {
+    const isDirect = msg.private === true || msg.channel === 'direct';
     online.chat.push({
       seat: msg.seat,
       to: msg.to,
       name: msg.name,
+      toName: msg.toName,
       text: msg.text,
       ts: msg.ts,
-      private: msg.private === true,
+      channel: isDirect ? 'direct' : 'table',
+      private: isDirect,
+      card: msg.card ? normalizeAskCard(msg.card) : null,
+      canGiveAll: msg.canGiveAll === true,
+      askId: msg.askId || null,
     });
     if (online.chat.length > 160) online.chat = online.chat.slice(-160);
-    sound.click();
+    if (isDirect) sound.whisper();
+    else sound.click();
     render();
+    return;
+  }
+  if (msg.type === 'ser9a_ask') {
+    const card = normalizeAskCard(msg.card);
+    activeAsk = {
+      askId: msg.askId,
+      from: msg.from,
+      to: msg.to,
+      fromName: msg.fromName || NAMES[msg.from],
+      toName: msg.toName || NAMES[msg.to],
+      card,
+      role: msg.role || (msg.to === 0 ? 'target' : 'asker'),
+      canGiveAll: msg.canGiveAll === true,
+      matchCount: Number(msg.matchCount) || 0,
+      ts: msg.ts || Date.now(),
+    };
+    if (card) {
+      const text = activeAsk.role === 'target'
+        ? `Asked you for ${card.code}${activeAsk.matchCount > 0 ? ` (${activeAsk.matchCount}×)` : ''}`
+        : `Asked for ${card.code}`;
+      online.chat.push({
+        seat: activeAsk.from,
+        to: activeAsk.to,
+        name: activeAsk.fromName,
+        toName: activeAsk.toName,
+        text,
+        ts: activeAsk.ts,
+        channel: 'direct',
+        private: true,
+        card,
+        canGiveAll: activeAsk.role === 'target' && activeAsk.canGiveAll,
+        askId: activeAsk.askId,
+      });
+      if (online.chat.length > 160) online.chat = online.chat.slice(-160);
+    }
+    chatMode = 'direct';
+    ser9aTarget = activeAsk.role === 'target' ? activeAsk.from : activeAsk.to;
+    sound.whisper();
+    render();
+    return;
+  }
+  if (msg.type === 'ser9a_ask_resolved') {
+    if (activeAsk && (!msg.askId || activeAsk.askId === msg.askId)) activeAsk = null;
+    const card = normalizeAskCard(msg.card);
+    const label = card ? card.code : 'card';
+    online.chat.push({
+      seat: msg.from,
+      to: msg.to,
+      name: NAMES[msg.from] || 'Player',
+      text: msg.count > 0 ? `Sent ${msg.count}× ${label}` : `No ${label} sent.`,
+      ts: msg.ts || Date.now(),
+      channel: 'direct',
+      private: true,
+      card,
+    });
+    if (online.chat.length > 160) online.chat = online.chat.slice(-160);
+    render();
+    return;
+  }
+  if (msg.type === 'ser9a_give_anim') {
+    ser9aGiveAnim(msg.from, msg.to, msg.count || 1);
+    return;
+  }
+  if (msg.type === 'kick_vote_update') {
+    const t = msg.targetSeat;
+    if (typeof t === 'number' && t >= 0 && t < 4) {
+      kickVotes[t] = Array.isArray(msg.voters) ? msg.voters : new Array(msg.votes || 0).fill(-1);
+      if (G && Array.isArray(G.kickVotes)) G.kickVotes[t] = msg.votes || kickVotes[t].length;
+      sound.voteAlarm();
+      toast(`Vote to kick ${NAMES[t] || `Seat ${t + 1}`}: ${msg.votes || 1}/${msg.needed || 2}`);
+      render();
+    }
+    return;
+  }
+  if (msg.type === 'player_kicked') {
+    const t = msg.targetSeat;
+    if (typeof t === 'number' && t >= 0 && t < 4) {
+      kickedSeats.add(t);
+      if (G) {
+        if (!Array.isArray(G.kicked)) G.kicked = [false, false, false, false];
+        G.kicked[t] = true;
+      }
+      kickVotes[t] = Array.isArray(msg.voters) ? msg.voters : [];
+      showEjection({
+        targetSeat: t,
+        name: msg.name || NAMES[t],
+        wasCheating: msg.wasCheating === true,
+        remainingSeats: msg.remainingSeats,
+      });
+      render();
+    }
     return;
   }
   if (msg.type === 'reaction') {
@@ -3808,6 +4359,20 @@ function adoptOnlineState(msg) {
     (kind === 'frich' && ev && ev.cancelled);
   if (freshDeal || (prev && prev.phase === 'roundOver' && s.phase !== 'roundOver')) seenMelds = new Set();
   if (freshDeal && s.round === 1) resetScoreHistory();
+  if (freshDeal) {
+    activeAsk = null;
+    kickVotes = {};
+    kickedSeats = new Set();
+  }
+  if (Array.isArray(s.kicked)) {
+    kickedSeats = new Set();
+    s.kicked.forEach((k, idx) => { if (k) kickedSeats.add(idx); });
+  }
+  if (Array.isArray(s.kickVotes)) {
+    s.kickVotes.forEach((v, idx) => {
+      if (typeof v === 'number' && v === 0) kickVotes[idx] = [];
+    });
+  }
   const turnChanged = !prev || prev.turn !== s.turn || prev.phase !== s.phase || freshDeal;
   if (turnChanged) {
     pending = [];
@@ -3943,6 +4508,8 @@ function adoptOnlineState(msg) {
       sound.shuffle();
     } else if (kind === 'pass') {
       sound.deselect();
+    } else if (kind === 'player_kicked' && typeof ev.targetSeat === 'number') {
+      kickedSeats.add(ev.targetSeat);
     }
   }
   if (prev && turnChanged && G.phase === 'play' && !G.over) {
@@ -3951,7 +4518,10 @@ function adoptOnlineState(msg) {
   }
   if (prev && G.phase === 'roundOver' && prev.phase !== 'roundOver') {
     if (!delayResult) sound.farcha();
-    if (G.matchOver && G.champion !== 0) sound.lose();
+    if (G.matchOver) {
+      if (G.champion === 0) sound.victory();
+      else sound.lose();
+    }
   }
   if (!duplicate && G.jokerPlan && G.winner === 0 && (!prev || !prev.jokerPlan)) sound.joker();
 
@@ -4306,8 +4876,53 @@ document.addEventListener('click', (e) => {
     ser9aStealFrom(+el.dataset.seat);
     return;
   }
+  if (a === 'vote-kick') {
+    triggerVoteKick(+el.dataset.seat);
+    return;
+  }
+  if (a === 'eject-dismiss') {
+    sound.click();
+    hideEjection();
+    return;
+  }
+  if (a === 'chat-mode-table') {
+    sound.click();
+    chatMode = 'table';
+    render();
+    return;
+  }
+  if (a === 'chat-mode-direct') {
+    sound.click();
+    chatMode = 'direct';
+    render();
+    return;
+  }
+  if (a === 'direct-target') {
+    sound.click();
+    chatMode = 'direct';
+    ser9aTarget = +el.dataset.seat;
+    render();
+    return;
+  }
+  if (a === 'ser9a-give-all') {
+    const askId = el.dataset.askId;
+    if (askId && activeAsk && activeAsk.askId === askId) ser9aGiveAll(activeAsk);
+    else if (activeAsk) ser9aGiveAll(activeAsk);
+    else if (askId) {
+      const m = (onlineMode() ? online.chat : ser9aChat).find((x) => x.askId === askId && x.card);
+      if (m) ser9aGiveAll({ askId, card: m.card, from: m.seat ?? m.from, to: m.to, role: (m.to === 0 ? 'target' : 'asker') });
+    }
+    return;
+  }
+  if (a === 'ser9a-ask-dismiss') {
+    sound.click();
+    activeAsk = null;
+    render();
+    return;
+  }
   if (a === 'ser9a-chat-right' || a === 'ser9a-chat-left') {
     sound.click();
+    chatMode = 'direct';
     ser9aTarget = a === 'ser9a-chat-right' ? 1 : 3;
     render();
     return;
@@ -4422,11 +5037,7 @@ document.addEventListener('submit', (e) => {
   e.preventDefault();
   const input = form.querySelector('#chat-input');
   const text = input ? input.value : '';
-  if (form.closest('.ser9a-chat')) {
-    sendSer9aChat(text);
-    return;
-  }
-  sendChat(text);
+  sendDualChat(text);
 });
 
 // ---------- Keyboard: Esc toggles pause, Tab stays inside the pause dialog ----------

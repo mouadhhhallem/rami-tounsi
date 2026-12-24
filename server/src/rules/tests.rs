@@ -35,6 +35,8 @@ fn base_state() -> GameState {
         frich_every_round: true,
         ser9a: false,
         ser9a_stole: None,
+        ser9a_cheated: [false; 4],
+        kicked: [false; 4],
         turn: 0,
         jarey_first: false,
         drawn: false,
@@ -835,10 +837,11 @@ fn ser9a_steals_grow_hands_and_license_out_of_turn_throws() {
     assert_eq!(d.state.hands[0].len(), 3);
     assert_eq!(d.state.ser9a_stole, Some(0));
     assert!(d.state.drawn, "stealing on your own turn counts as the draw");
-    // 16-card cap.
+    // 18-card cap (19 for El Jarey).
     let mut full = s.clone();
     full.ser9a_stole = None;
-    full.hands[0] = (0..16).map(|i| Card::normal(0, (i % 13 + 1) as u8, 900 + i)).collect();
+    full.dealer = 0;
+    full.hands[0] = (0..19).map(|i| Card::normal(0, (i % 13 + 1) as u8, 900 + i)).collect();
     assert_eq!(ser9a_steal_deck(&full, 0, &mut r).unwrap_err().code, "hand_full");
     assert_eq!(draw(&full, 0, &mut r).unwrap_err().code, "hand_full");
 

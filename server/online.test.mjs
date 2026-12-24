@@ -691,7 +691,7 @@ function checkPrivacy(msg, humanCount) {
   }
   assert.equal(msgs[J].state.hands[0].length, 14);
 
-  // Off-turn deck steals: hand 14 -> 15 -> 16; a 16-card hand is refused.
+  // Off-turn deck steals: hand grows to the Ser9a cap (18, or 19 for El Jarey).
   const S2 = (J + 2) % 4;
   const beforeS2Hand = cur[S2].state.hands[0].length;
   const deadlineBefore = cur[S2].state.deadline;
@@ -712,9 +712,13 @@ function checkPrivacy(msg, humanCount) {
     assert.equal(msgs[i].state.turn, loc(i, (J + 1) % 4), 'steal keeps the turn');
     assert.equal(msgs[i].state.deadline, deadlineBefore, 'steal keeps the turn clock');
   }
-  clients[S2].action('ser9a-steal-deck');
-  msgs = await allStates('ser9a-deck');
-  assert.equal(msgs[S2].state.hands[0].length, 16, '15 becomes 16');
+  const capS2 = cur[S2].state.handMax[0];
+  while (cur[S2].state.hands[0].length < capS2) {
+    clients[S2].action('ser9a-steal-deck');
+    msgs = await allStates('ser9a-deck');
+  }
+  assert.equal(cur[S2].state.hands[0].length, capS2, 'hand reached the cap');
+  assert.ok([18, 19].includes(capS2), 'cap is 18 or 19');
   clients[S2].action('ser9a-steal-deck');
   const fullErr = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'hand_full', 3000, 'deck steal full hand');
   assert.equal(fullErr.code, 'hand_full');
@@ -733,7 +737,7 @@ function checkPrivacy(msg, humanCount) {
     assert.equal(msgs[i].state.turn, loc(i, (J + 1) % 4), 'out-of-turn throw keeps the turn');
     assert.equal(msgs[i].state.ser9aStole, null);
   }
-  assert.equal(msgs[S2].state.hands[0].length, 15);
+  assert.equal(msgs[S2].state.hands[0].length, capS2 - 1);
   clients[S2].action('ser9a-throw', { cardId: cur[S2].state.hands[0].find((c) => !c.j).id });
   const noLicense = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'ser9a_throw', 3000, 'throw needs license');
   assert.equal(noLicense.code, 'ser9a_throw');
@@ -807,8 +811,13 @@ function checkPrivacy(msg, humanCount) {
     assert.equal(msgs[i].state.handCounts[loc(i, U)], uBefore - 1);
     assert.equal(msgs[i].state.handCounts[loc(i, K)], kBeforeGive + 1);
   }
-  assert.equal(msgs[K].state.hands[0].length, 16);
   assert.ok(msgs[K].state.hands[0].some((c) => c.id === giveCard.id));
+  const capK = cur[K].state.handMax[0];
+  while (cur[K].state.hands[0].length < capK) {
+    clients[K].action('ser9a-steal-deck');
+    await allStates('ser9a-deck');
+  }
+  assert.equal(cur[K].state.hands[0].length, capK, 'K hand at cap');
   clients[K].action('ser9a-steal-pile');
   const kFull = await clients[K].waitFor((m) => m.type === 'error' && m.code === 'hand_full', 3000, 'full hand steal');
   assert.equal(kFull.code, 'hand_full');
@@ -826,12 +835,12 @@ function checkPrivacy(msg, humanCount) {
     }
     return null;
   };
-  const H = [J, T, U].find((seat) => cur[seat].state.hands[0].length < 16 && findTwin(seat));
+  const H = [J, T, U].find((seat) => cur[seat].state.hands[0].length < 18 && findTwin(seat));
   assert.ok(H != null, 'some human holds a twin');
   const twin = findTwin(H);
   clients[H].action('ser9a-steal-deck');
   msgs = await allStates('ser9a-deck');
-  assert.ok(cur[H].state.hands[0].length <= 16);
+  assert.ok(cur[H].state.hands[0].length <= 19);
   clients[H].action('ser9a-throw', { cardId: twin.id });
   const deuxMsgs = await Promise.all(
     clients.map((c, i) => c.waitFor((m) => m.type === 'state' && m.event?.kind === 'ser9a-throw' && m.event?.card?.id === twin.id, 5000, 'deux throw ' + i))

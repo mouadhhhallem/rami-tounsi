@@ -1309,3 +1309,422 @@ body.portrait .rotate{display:flex}
   .timer.hurry,.deux-badge,.meld.meld-new,.meld.meld-new .card3d,.handcard.draw-in{animation:none}
   .set-switch i,.steal-btn,.ser9a-tab{transition:none}
 }
+
+/* ======================================================================
+   ×1000 Luxury Tunisian Café Tapis Overhaul + Dual Chat + Ser9a Ask/Give
+   + Vote-to-Kick & Among Us Ejection Overlay (GPU transform/opacity only)
+   ====================================================================== */
+
+/* ---------- Ambient café table lighting ---------- */
+.frame-bg::before{
+  background:
+    radial-gradient(ellipse 68% 58% at 50% 44%, rgba(248,220,147,.07) 0%, rgba(0,0,0,0) 48%, rgba(0,0,0,.58) 100%),
+    linear-gradient(180deg, rgba(3,10,8,.52) 0%, rgba(4,9,6,.03) 28%, rgba(4,9,6,.08) 70%, rgba(3,9,7,.6) 100%);
+}
+
+/* ---------- Elevated glass/brass player plates + active glow pulse ---------- */
+.chip{
+  background:linear-gradient(165deg,rgba(19,62,48,.82) 0%,rgba(6,24,18,.92) 100%);
+  border:1.5px solid rgba(240,201,120,.28);
+  box-shadow:
+    0 14px 28px rgba(0,0,0,.55),
+    inset 0 1px 0 rgba(255,244,214,.22),
+    inset 0 -1px 0 rgba(0,0,0,.35);
+  transition:transform .2s var(--ease),opacity .2s ease,border-color .2s ease;
+}
+.chip.active{
+  border-color:rgba(248,224,164,.95);
+  box-shadow:
+    0 0 0 2px rgba(248,224,164,.35),
+    0 0 28px rgba(240,201,120,.42),
+    0 14px 32px rgba(0,0,0,.6),
+    inset 0 1px 0 rgba(255,248,224,.32);
+  animation:activeChipPulse 1.8s ease-in-out infinite alternate;
+}
+@keyframes activeChipPulse{
+  from{transform:translateZ(0) scale(1);filter:brightness(1)}
+  to{transform:translateZ(0) scale(1.022);filter:brightness(1.08)}
+}
+.chip.kicked{
+  opacity:.52;
+  filter:grayscale(.75);
+  border-color:rgba(191,74,61,.45);
+}
+.chip.kicked .chip-name{
+  text-decoration:line-through;
+  text-decoration-thickness:2.5px;
+  text-decoration-color:#e0654f;
+  color:rgba(243,238,227,.68);
+}
+.chip-kicked-tag{
+  display:inline-block;margin-left:5px;padding:1px 6px;border-radius:999px;
+  background:rgba(158,51,41,.85);border:1px solid rgba(255,190,175,.5);
+  font-family:"Alexandria",sans-serif;font-size:7.5px;font-weight:700;
+  letter-spacing:.06em;text-transform:uppercase;color:#ffe2da;vertical-align:middle;
+}
+.chip-meta{display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:2px}
+.chip-count.near-max{
+  border-color:rgba(255,176,120,.72);color:#ffd2a8;background:rgba(120,40,18,.55);
+}
+.chip-count.at-max{
+  border-color:rgba(255,112,92,.9);color:#ffe4de;background:rgba(158,34,26,.8);
+}
+.chip-limit{
+  font-family:"Alexandria",sans-serif;font-size:8px;font-weight:600;
+  color:rgba(240,215,154,.72);letter-spacing:.03em;
+}
+.jarey-pill{
+  display:inline-block;padding:1px 6px;border-radius:999px;
+  background:linear-gradient(180deg,#f5cf7b,#c9912e);color:#1a1a10;
+  font-family:"Alexandria",sans-serif;font-size:7.5px;font-weight:800;
+  letter-spacing:.06em;text-transform:uppercase;
+}
+
+/* ---------- Out-of-turn safety disabled states ---------- */
+.deck-stack.is-disabled{
+  opacity:.62;filter:saturate(.6) brightness(.86);cursor:not-allowed;
+}
+.deck-stack.is-disabled:hover{transform:rotate(-4deg)}
+.zone.pile.is-disabled{cursor:default}
+.handcard.is-out-of-turn{cursor:grab}
+.ser9a-badge{
+  box-shadow:0 10px 22px rgba(0,0,0,.52),0 0 18px rgba(200,66,46,.32),inset 0 1px 0 rgba(255,220,190,.24);
+}
+.ser9a-badge.cheating-max{
+  border-color:rgba(255,208,128,.7);
+}
+.ser9a-cap{
+  font-family:"Alexandria",sans-serif;font-size:8px;font-weight:700;
+  color:#ffd8a6;margin-top:1px;letter-spacing:.04em;
+}
+
+/* ---------- Crisp Vote-to-Kick button & live 1/2 badge ---------- */
+.kick-btn{
+  margin-left:auto;flex:none;
+  display:inline-flex;align-items:center;gap:4px;
+  height:26px;padding:0 8px;border-radius:999px;
+  background:rgba(158,51,41,.36);
+  border:1px solid rgba(255,154,134,.45);
+  color:#ffd8cf;font-family:"Alexandria",sans-serif;font-size:9px;font-weight:700;
+  letter-spacing:.04em;text-transform:uppercase;
+  transition:transform .12s var(--ease),opacity .14s ease,background-color .14s ease,border-color .14s ease;
+  white-space:nowrap;
+}
+.kick-btn:hover{background:rgba(186,56,42,.72);border-color:#ff9f8d;transform:translateY(-1px)}
+.kick-btn:active{transform:scale(.94)}
+.kick-btn.has-vote{
+  background:linear-gradient(180deg,#d94d3b,#9e261d);
+  border-color:#ffc4b8;color:#fff5f2;
+  box-shadow:0 0 14px rgba(224,78,58,.65);
+  animation:votePulse .85s ease-in-out infinite alternate;
+}
+.kick-btn.voted-by-me{
+  background:rgba(220,86,62,.85);border-color:#ffe0d8;color:#fff;cursor:default;
+  animation:none;
+}
+.kick-btn:disabled{opacity:.68;cursor:default}
+@keyframes votePulse{
+  from{transform:scale(1)}
+  to{transform:scale(1.06)}
+}
+
+/* ---------- Dual-Mode Chat Dock (Table Chat + Direct Chat, NO /name) ---------- */
+.chat.dual-chat{
+  left:12px;top:calc(var(--fh) - 364px);width:262px;height:184px;padding:7px;gap:5px;
+  border-radius:16px 16px 16px 6px;
+  background:linear-gradient(175deg,rgba(14,44,34,.88) 0%,rgba(6,20,16,.93) 100%);
+  border:1.5px solid rgba(240,201,120,.38);
+  box-shadow:0 14px 30px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,244,214,.16);
+}
+.chat-modes{display:grid;grid-template-columns:1fr 1fr;gap:4px;flex:none}
+.chat-mode-btn{
+  padding:4px 6px 3px;border-radius:8px;
+  border:1px solid rgba(240,201,120,.26);background:rgba(0,0,0,.28);
+  color:rgba(243,238,227,.72);font-family:"Alexandria",sans-serif;font-size:9.5px;font-weight:700;
+  letter-spacing:.03em;text-align:center;cursor:pointer;
+  transition:transform .12s var(--ease),opacity .14s ease,background-color .14s ease,color .14s ease,border-color .14s ease;
+}
+.chat-mode-btn.is-on{
+  background:linear-gradient(180deg,#f3cd7c,#d59e38);color:#1a2228;border-color:#fae4ae;
+  box-shadow:0 2px 6px rgba(0,0,0,.35);
+}
+.direct-pills{display:flex;gap:3px;flex:none;overflow-x:auto;scrollbar-width:none;padding-bottom:1px}
+.direct-pills::-webkit-scrollbar{display:none}
+.direct-pill{
+  flex:1;min-width:0;padding:3px 6px 2px;border-radius:999px;
+  border:1px solid rgba(240,201,120,.28);background:rgba(0,0,0,.3);
+  color:rgba(243,238,227,.78);font-family:"Alexandria",sans-serif;font-size:8.5px;font-weight:600;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  transition:background-color .14s ease,color .14s ease,border-color .14s ease;
+}
+.direct-pill.is-on{
+  background:linear-gradient(180deg,#3d9e8a,#23695b);color:#f3fff9;border-color:#88e0cc;
+}
+.direct-pill.is-kicked{opacity:.42;text-decoration:line-through;pointer-events:none}
+.chat-line.is-direct{
+  padding:3px 6px;border-radius:7px;background:rgba(43,122,107,.24);
+  border-left:2px solid #7cd9c2;
+}
+.chat-line.is-direct b{color:#9cead6}
+.chat-line.is-direct.mine{
+  background:rgba(217,164,65,.2);border-left-color:#f3cd7c;
+}
+.chat-line.is-direct.mine b{color:#ffe08a}
+.chat-line.is-system{color:#ffd0c2;font-style:italic;font-size:9.5px}
+.chat-tag{
+  display:inline-block;margin-right:4px;padding:0 4px;border-radius:4px;
+  background:rgba(0,0,0,.36);font-size:7.5px;font-weight:700;letter-spacing:.04em;
+  text-transform:uppercase;color:#a8e6d5;
+}
+.chat-ask-chip{
+  display:inline-flex;align-items:center;gap:5px;margin-top:3px;
+  padding:2px 6px 2px 3px;border-radius:6px;
+  background:rgba(7,27,44,.75);border:1px solid rgba(240,201,120,.45);
+  vertical-align:middle;
+}
+.chat-ask-chip .c{border-radius:3px;box-shadow:0 2px 5px rgba(0,0,0,.45)}
+.chat-ask-chip span{font-size:9px;font-weight:700;color:#ffe4a8}
+.chat-quick-ask{
+  display:flex;gap:3px;align-items:center;flex:none;
+}
+.chat-ask-btn{
+  padding:2px 6px;border-radius:6px;border:1px solid rgba(240,201,120,.38);
+  background:rgba(240,201,120,.14);color:#f3d896;
+  font-family:"Alexandria",sans-serif;font-size:8.5px;font-weight:700;
+  white-space:nowrap;
+}
+.chat-ask-btn:hover{background:rgba(240,201,120,.28)}
+.chat-give-btn{
+  display:inline-flex;align-items:center;gap:4px;margin-top:4px;
+  padding:3px 9px 2px;border-radius:999px;
+  background:linear-gradient(180deg,#4cd19b,#238c63);
+  border:1px solid #aef5d8;color:#082419;
+  font-family:"Alexandria",sans-serif;font-size:9px;font-weight:800;
+  letter-spacing:.03em;box-shadow:0 3px 10px rgba(0,0,0,.4);
+  transition:transform .12s var(--ease),filter .12s ease;
+}
+.chat-give-btn:hover{transform:translateY(-1px);filter:brightness(1.08)}
+.chat-give-btn:active{transform:scale(.95)}
+
+/* ---------- Private Ser9a Asked-Card + Give-All Floating Banner ---------- */
+.ser9a-ask-banner{
+  position:absolute;left:284px;bottom:226px;z-index:48;
+  display:flex;align-items:center;gap:10px;padding:8px 12px 8px 9px;
+  border-radius:14px 14px 14px 4px;
+  background:linear-gradient(165deg,rgba(14,48,38,.95),rgba(6,22,18,.97));
+  border:1.5px solid rgba(248,216,138,.72);
+  box-shadow:0 16px 34px rgba(0,0,0,.62),0 0 22px rgba(240,201,120,.25);
+  animation:askPop .24s var(--ease) both;
+  max-width:310px;
+}
+@keyframes askPop{
+  from{opacity:0;transform:translateY(12px) scale(.94)}
+  to{opacity:1;transform:none}
+}
+.ser9a-ask-card{
+  flex:none;border-radius:5px;overflow:hidden;
+  box-shadow:0 4px 10px rgba(0,0,0,.55),0 0 0 1px rgba(248,224,164,.55);
+}
+.ser9a-ask-body{min-width:0;display:flex;flex-direction:column;gap:4px}
+.ser9a-ask-title{
+  font-family:"Alexandria",sans-serif;font-size:10px;font-weight:700;
+  color:#ffe6aa;line-height:1.25;
+}
+.ser9a-ask-sub{
+  font-family:"Alexandria",sans-serif;font-size:9px;color:rgba(243,238,227,.78);line-height:1.25;
+}
+.ser9a-ask-actions{display:flex;gap:6px;align-items:center;margin-top:2px}
+.btn-give-all{
+  padding:5px 11px 4px;border-radius:999px;
+  background:linear-gradient(180deg,#5ce0a8,#249466);
+  border:1px solid #b9fce0;color:#062317;
+  font-family:"Alexandria",sans-serif;font-size:10px;font-weight:800;
+  letter-spacing:.03em;box-shadow:0 3px 10px rgba(0,0,0,.42);
+  transition:transform .12s var(--ease),filter .12s ease;
+}
+.btn-give-all:hover{transform:translateY(-1px);filter:brightness(1.08)}
+.btn-give-all:active{transform:scale(.95)}
+.btn-ask-dismiss{
+  padding:4px 8px 3px;border-radius:999px;
+  background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.22);
+  color:#e8dfd0;font-family:"Alexandria",sans-serif;font-size:9px;font-weight:600;
+}
+
+/* ---------- Ultra-fast ~220ms 4-player giving streak trail ---------- */
+.give-streak{
+  position:absolute;left:0;top:0;height:6px;border-radius:999px;
+  transform-origin:0 50%;pointer-events:none;z-index:55;
+  background:linear-gradient(90deg,rgba(92,224,168,0) 0%,rgba(92,224,168,.85) 55%,rgba(255,244,196,1) 100%);
+  box-shadow:0 0 12px rgba(92,224,168,.85),0 0 22px rgba(248,224,164,.6);
+  will-change:transform,opacity;
+}
+.fast-give{
+  box-shadow:0 0 16px rgba(92,224,168,.95),0 0 26px rgba(248,224,164,.55)!important;
+}
+.give-count-flash{
+  position:absolute;left:0;top:0;z-index:56;pointer-events:none;
+  padding:2px 7px;border-radius:999px;
+  background:linear-gradient(180deg,#5ce0a8,#1e7d56);
+  color:#052116;font-family:"Lalezar",sans-serif;font-size:17px;line-height:1.1;
+  box-shadow:0 4px 12px rgba(0,0,0,.55),0 0 12px rgba(92,224,168,.65);
+  will-change:transform,opacity;
+}
+
+/* ---------- Rachma (scoreboard) kicked player strikethrough ---------- */
+.scores-paper .row.kicked{
+  opacity:.62;
+}
+.scores-paper .row.kicked > span:first-child{
+  text-decoration:line-through;
+  text-decoration-thickness:2px;
+  text-decoration-color:#9e3329;
+  color:#6c5c54;
+}
+.rachma-kicked-badge{
+  display:inline-block;margin-left:4px;padding:0 5px;border-radius:999px;
+  background:#9e3329;color:#fff2ed;font-size:7.5px;font-weight:700;
+  letter-spacing:.05em;text-transform:uppercase;text-decoration:none!important;
+  vertical-align:middle;line-height:1.45;
+}
+.pop .stats div.kicked{opacity:.62}
+.pop .stats div.kicked > span:first-child{
+  text-decoration:line-through;text-decoration-color:#e0654f;
+}
+
+/* ---------- Dramatic Among Us Style Ejection Overlay ---------- */
+.eject-layer{
+  position:fixed;inset:0;z-index:120;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  overflow:hidden;pointer-events:auto;
+  background:
+    radial-gradient(ellipse 80% 70% at 50% 50%,rgba(14,22,38,.94) 0%,rgba(3,5,12,.99) 70%,#000 100%);
+  animation:ejectFadeIn .22s ease-out both;
+}
+.eject-layer.is-cheating{
+  background:
+    radial-gradient(ellipse 80% 70% at 50% 50%,rgba(74,12,16,.94) 0%,rgba(16,3,6,.99) 70%,#040001 100%);
+}
+.eject-layer.is-innocent{
+  background:
+    radial-gradient(ellipse 80% 70% at 50% 50%,rgba(8,52,50,.94) 0%,rgba(2,14,16,.99) 70%,#000607 100%);
+}
+@keyframes ejectFadeIn{from{opacity:0}to{opacity:1}}
+.eject-flash{
+  position:absolute;inset:0;pointer-events:none;opacity:0;
+  background:radial-gradient(circle at 50% 50%,rgba(255,64,54,.65),transparent 65%);
+  animation:ejectFlash .7s ease-out .95s both;
+}
+.eject-layer.is-innocent .eject-flash{
+  background:radial-gradient(circle at 50% 50%,rgba(54,224,196,.48),transparent 65%);
+}
+@keyframes ejectFlash{
+  0%{opacity:0}
+  20%{opacity:.9}
+  100%{opacity:0}
+}
+.eject-stars{
+  position:absolute;inset:0;pointer-events:none;opacity:.85;
+  background-image:
+    radial-gradient(2px 2px at 10% 20%,#fff,transparent),
+    radial-gradient(1.5px 1.5px at 22% 72%,#f8dc93,transparent),
+    radial-gradient(2px 2px at 35% 38%,#fff,transparent),
+    radial-gradient(1px 1px at 48% 85%,#cfe6ff,transparent),
+    radial-gradient(2.5px 2.5px at 62% 16%,#fff,transparent),
+    radial-gradient(1.5px 1.5px at 74% 64%,#f8dc93,transparent),
+    radial-gradient(2px 2px at 86% 28%,#fff,transparent),
+    radial-gradient(1.5px 1.5px at 91% 78%,#fff,transparent),
+    radial-gradient(1px 1px at 15% 52%,#cfe6ff,transparent),
+    radial-gradient(2px 2px at 56% 52%,#fff,transparent);
+  animation:starDrift 6s linear infinite;
+}
+@keyframes starDrift{
+  from{transform:translateX(0)}
+  to{transform:translateX(-48px)}
+}
+.eject-crowd{
+  position:relative;z-index:2;
+  display:flex;align-items:flex-end;justify-content:center;gap:26px;
+  margin-bottom:26px;
+}
+.eject-silhouette{
+  display:flex;flex-direction:column;align-items:center;gap:6px;
+  opacity:.88;
+}
+.eject-sil-badge{
+  width:54px;height:54px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 35% 30%,#274159,#0d1924);
+  border:2px solid rgba(240,201,120,.55);
+  color:#f3eee3;font-family:"Lalezar",sans-serif;font-size:26px;line-height:1;
+  box-shadow:0 8px 20px rgba(0,0,0,.6);
+}
+.eject-sil-name{
+  font-family:"Alexandria",sans-serif;font-size:11px;font-weight:600;
+  color:rgba(243,238,227,.78);max-width:96px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.eject-target-wrap{
+  position:relative;z-index:3;width:100%;height:126px;
+  display:flex;align-items:center;justify-content:center;
+}
+.eject-target{
+  display:flex;flex-direction:column;align-items:center;gap:8px;
+  animation:ejectSweep 2.4s cubic-bezier(.16,.84,.28,1) both;
+  will-change:transform,opacity;
+}
+@keyframes ejectSweep{
+  0%{transform:translateX(-62vw) rotate(-320deg) scale(1.15);opacity:0}
+  18%{opacity:1}
+  42%{transform:translateX(0) rotate(0deg) scale(1.12);opacity:1}
+  72%{transform:translateX(12vw) rotate(110deg) scale(.92);opacity:1}
+  100%{transform:translateX(68vw) rotate(420deg) scale(.48);opacity:0}
+}
+.eject-avatar{
+  width:88px;height:88px;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 35% 30%,#d95341,#5e1410);
+  border:3.5px solid #ffd5cc;color:#fff;
+  font-family:"Lalezar",sans-serif;font-size:44px;line-height:1;
+  box-shadow:0 0 36px rgba(224,78,58,.7),0 16px 34px rgba(0,0,0,.7);
+}
+.eject-layer.is-innocent .eject-avatar{
+  background:radial-gradient(circle at 35% 30%,#38b8a6,#114742);
+  border-color:#b8fff4;
+  box-shadow:0 0 36px rgba(56,204,182,.65),0 16px 34px rgba(0,0,0,.7);
+}
+.eject-target-name{
+  font-family:"Lalezar",sans-serif;font-size:26px;color:#fff5eb;
+  text-shadow:0 3px 12px rgba(0,0,0,.9);
+}
+.eject-verdict{
+  position:relative;z-index:4;text-align:center;padding:0 24px;
+  animation:verdictIn .5s var(--ease) .85s both;
+}
+@keyframes verdictIn{
+  from{opacity:0;transform:translateY(16px) scale(.92)}
+  to{opacity:1;transform:none}
+}
+.eject-verdict-main{
+  font-family:"Lalezar",sans-serif;font-size:clamp(38px,5.2vw,68px);line-height:1.05;
+  letter-spacing:.03em;text-shadow:0 4px 24px rgba(0,0,0,.85);
+}
+.eject-layer.is-cheating .eject-verdict-main{color:#ff6352}
+.eject-layer.is-innocent .eject-verdict-main{color:#4ce6c9}
+.eject-verdict-sub{
+  margin-top:8px;font-family:"Alexandria",sans-serif;font-size:15px;font-weight:600;
+  color:rgba(243,238,227,.86);letter-spacing:.02em;
+}
+.eject-skip{
+  position:relative;z-index:5;margin-top:26px;
+  padding:8px 20px 6px;border-radius:999px;
+  background:rgba(255,255,255,.12);border:1px solid rgba(255,255,255,.32);
+  color:#f3eee3;font-family:"Alexandria",sans-serif;font-size:12px;font-weight:700;
+  cursor:pointer;
+}
+.eject-skip:hover{background:rgba(255,255,255,.22)}
+
+/* ---------- Reduced motion overrides for new components ---------- */
+@media (prefers-reduced-motion: reduce){
+  .chip.active,.kick-btn.has-vote,.eject-stars,.eject-target,.eject-flash,.eject-verdict,.ser9a-ask-banner{
+    animation:none!important;
+  }
+}
