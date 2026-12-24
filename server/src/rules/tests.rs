@@ -31,6 +31,10 @@ fn base_state() -> GameState {
         melds: Vec::new(),
         opened: [false; 4],
         need: INITIAL_MAN3A,
+        initial_need: INITIAL_MAN3A,
+        frich_every_round: true,
+        ser9a: false,
+        ser9a_stole: None,
         turn: 0,
         jarey_first: false,
         drawn: false,
@@ -767,5 +771,109 @@ fn add_to_meld_orders_the_extended_meld_and_checks_farcha_first() {
     });
     f.hands[0] = farcha_hand();
     assert_eq!(add_to_meld(&f, 0, 0, &[c(0, 4).id]).unwrap_err().code, "farcha_close");
+}
+
+#[test]
+fn settings_shape_the_deal_and_frich_vote() {
+    let mut r = rng();
+    let s = create_match_with(
+        MatchSettings {
+            goal: 1001,
+            initial_need: 95,
+            frich_every_round: true,
+            ser9a: true,
+        },
+        &mut r,
+    );
+    assert_eq!(s.goal, 1001);
+    assert_eq!(s.initial_need, 95);
+    assert_eq!(s.need, 95);
+    assert!(s.frich_every_round);
+    assert!(s.ser9a);
+    let dealt = begin_round_online(&s, &mut r).unwrap();
+    assert_eq!(dealt.phase, "frich");
+    assert!(dealt.frich);
+    assert_eq!(dealt.need, 95);
+    assert_eq!(dealt.hands.iter().map(|h| h.len()).sum::<usize>(), 57);
+
+    let s2 = create_match_with(
+        MatchSettings {
+            goal: 601,
+            initial_need: 50,
+            frich_every_round: false,
+            ser9a: false,
+        },
+        &mut r,
+    );
+    let dealt2 = begin_round_online(&s2, &mut r).unwrap();
+    assert_eq!(dealt2.phase, "play");
+    assert!(!dealt2.frich);
+    assert_eq!(dealt2.need, 50);
+    // Frich is asked every round when enabled, not only round 1.
+    let mut later = dealt.clone();
+    later.phase = "roundOver".to_string();
+    later.jarey_first = false;
+    later.winner = Some(0);
+    let next = next_round(&later, &mut r).unwrap();
+    let next = finish_dealing(&next).unwrap();
+    assert_eq!(next.phase, "frich");
+}
+
+#[test]
+fn ser9a_steals_grow_hands_and_license_out_of_turn_throws() {
+    let mut s = base_state();
+    s.ser9a = true;
+    s.turn = 0;
+    s.stock = vec![c(3, 5), c(2, 9)];
+    s.pile = vec![c(0, 4)];
+    s.hands[0] = vec![c(0, 2), c(0, 3)];
+    s.hands[1] = vec![c(1, 2), c(1, 3), c(1, 4)];
+    let mut r = rng();
+
+    let d = ser9a_steal_deck(&s, 0, &mut r).unwrap();
+    assert_eq!(d.card.id, c(2, 9).id);
+    assert_eq!(d.state.hands[0].len(), 3);
+    assert_eq!(d.state.ser9a_stole, Some(0));
+    assert!(d.state.drawn, "stealing on your own turn counts as the draw");
+    // 16-card cap.
+    let mut full = s.clone();
+    full.ser9a_stole = None;
+    full.hands[0] = (0..16).map(|i| Card::normal(0, (i % 13 + 1) as u8, 900 + i)).collect();
+    assert_eq!(ser9a_steal_deck(&full, 0, &mut r).unwrap_err().code, "hand_full");
+    assert_eq!(draw(&full, 0, &mut r).unwrap_err().code, "hand_full");
+
+    let p = ser9a_steal_pile(&s, 2).unwrap();
+    assert_eq!(p.card.id, c(0, 4).id);
+    assert_eq!(p.state.hands[2].len(), 1);
+    assert!(!p.state.deuxieme);
+    assert_eq!(
+        ser9a_steal_neighbor(&s, 0, 2, &mut r).unwrap_err().code,
+        "not_neighbor"
+    );
+    let n = ser9a_steal_neighbor(&s, 0, 1, &mut r).unwrap();
+    assert_eq!(n.state.hands[0].len(), 3);
+    assert_eq!(n.state.hands[1].len(), 2);
+    // Give a card to a neighbour.
+    let give = ser9a_give_card(&s, 1, 2, c(1, 2).id).unwrap();
+    assert!(give.state.hands[1].iter().all(|x| x.id != c(1, 2).id));
+    assert!(give.state.hands[2].iter().any(|x| x.id == c(1, 2).id));
+
+    // Out-of-turn throw needs the el-carta steal license.
+    let mut t = s.clone();
+    t.turn = 2;
+    t.hands[0] = vec![c(0, 7), c(0, 8)];
+    assert_eq!(ser9a_throw(&t, 0, c(0, 7).id).unwrap_err().code, "ser9a_throw");
+    t.ser9a_stole = Some(0);
+    let th = ser9a_throw(&t, 0, c(0, 7).id).unwrap();
+    assert!(!th.closed);
+    assert_eq!(th.state.turn, 2);
+    assert_eq!(th.state.ser9a_stole, None);
+    // Closing with the last normal card ends the round without a centre penalty.
+    t.hands[0] = vec![c(0, 7)];
+    t.ser9a_stole = Some(0);
+    let close = ser9a_throw(&t, 0, c(0, 7).id).unwrap();
+    assert!(close.closed);
+    assert_eq!(close.state.winner, Some(0));
+    assert_eq!(close.state.scores[0], 0);
 }
 

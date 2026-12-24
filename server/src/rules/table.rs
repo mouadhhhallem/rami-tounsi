@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 // Authoritative round/turn state for the online server. Ported from
 // engine/rami-table.js; every intent validates the rules and clones the state.
 
@@ -50,6 +51,25 @@ pub struct JokerPlan {
     pub seat: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct MatchSettings {
+    pub goal: u32,
+    pub initial_need: i32,
+    pub frich_every_round: bool,
+    pub ser9a: bool,
+}
+
+impl Default for MatchSettings {
+    fn default() -> Self {
+        MatchSettings {
+            goal: TARGETS[0],
+            initial_need: INITIAL_MAN3A,
+            frich_every_round: true,
+            ser9a: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameState {
@@ -64,6 +84,10 @@ pub struct GameState {
     pub melds: Vec<Meld>,
     pub opened: [bool; 4],
     pub need: i32,
+    pub initial_need: i32,
+    pub frich_every_round: bool,
+    pub ser9a: bool,
+    pub ser9a_stole: Option<usize>,
     pub turn: usize,
     pub jarey_first: bool,
     pub drawn: bool,
@@ -194,7 +218,15 @@ fn pick_draw_card(s: &mut GameState, rng: &mut impl Rng) -> Option<Card> {
     None
 }
 
+// Ser9a stealing mode lets hands grow to 16 cards. The solver never works on
+// more than 16 cards, so every take is refused at 16 and a 16-card hand may
+// play without the draw.
+pub const SER9A_HAND_MAX: usize = 16;
+
 fn must_draw(s: &GameState) -> bool {
+    if s.ser9a && s.hands[s.turn].len() >= SER9A_HAND_MAX {
+        return false;
+    }
     !s.jarey_first && !s.drawn && !s.farcha_laid && (!s.stock.is_empty() || !s.pile.is_empty())
 }
 
@@ -310,9 +342,17 @@ fn finish_round(s: &mut GameState, gifts: &BTreeMap<String, u32>) {
 // ---------- Match and deal ----------
 
 pub fn create_match(goal: u32, rng: &mut impl Rng) -> GameState {
+    create_match_with(
+        MatchSettings { goal, ..MatchSettings::default() },
+        rng,
+    )
+}
+
+pub fn create_match_with(settings: MatchSettings, rng: &mut impl Rng) -> GameState {
     let dealer = rng.gen_range(0..4usize);
+    let need = settings.initial_need.max(1);
     GameState {
-        goal,
+        goal: settings.goal,
         scores: [0; 4],
         dealer,
         round: 0,
@@ -322,7 +362,11 @@ pub fn create_match(goal: u32, rng: &mut impl Rng) -> GameState {
         pile: Vec::new(),
         melds: Vec::new(),
         opened: [false; 4],
-        need: INITIAL_MAN3A,
+        need,
+        initial_need: need,
+        frich_every_round: settings.frich_every_round,
+        ser9a: settings.ser9a,
+        ser9a_stole: None,
         turn: dealer,
         jarey_first: true,
         drawn: false,
@@ -355,9 +399,10 @@ pub fn begin_round(m: &GameState, rng: &mut impl Rng) -> GameState {
     s.pile = Vec::new();
     s.melds = Vec::new();
     s.opened = [false; 4];
-    s.need = INITIAL_MAN3A;
+    s.need = s.initial_need.max(1);
     s.turn = s.dealer;
     s.jarey_first = true;
+    s.ser9a_stole = None;
     s.drawn = false;
     s.farcha_laid = false;
     s.farcha_option = None;
@@ -381,7 +426,7 @@ pub fn finish_dealing(state: &GameState) -> EResult<GameState> {
     }
     let mut s = state.clone();
     s.deal = None;
-    if !s.frich_cancelled {
+    if s.frich_every_round && !s.frich_cancelled {
         s.phase = "frich".to_string();
         s.frich = true;
         return Ok(s);
@@ -457,6 +502,9 @@ pub fn draw(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<DrawO
     if state.drawn {
         return Err(fail("already_drawn", "You already drew from el carta. Throw one card or lay melds."));
     }
+    if state.ser9a && state.hands[seat].len() >= SER9A_HAND_MAX {
+        return Err(fail("hand_full", "Your hand is full (16 cards). Lay melds or throw."));
+    }
     let mut s = state.clone();
     let reshuffled = s.stock.is_empty() && !s.pile.is_empty();
     let card = pick_draw_card(&mut s, rng)
@@ -494,6 +542,9 @@ fn take_check(state: &GameState, seat: usize) -> EResult<TakeCheck> {
     }
     if state.drawn {
         return Err(fail("already_drawn", "You already drew this turn. Throw one card or lay melds."));
+    }
+    if state.ser9a && state.hands[seat].len() >= SER9A_HAND_MAX {
+        return Err(fail("hand_full", "Your hand is full (16 cards). Lay melds or throw."));
     }
     let card = state
         .pile
@@ -797,9 +848,13 @@ pub fn throw_card(state: &GameState, seat: usize, card_id: u32) -> EResult<Throw
     s.drawn = false;
     s.farcha_laid = false;
     s.farcha_option = None;
+    if s.ser9a_stole == Some(seat) {
+        s.ser9a_stole = None;
+    }
     if s.jarey_first {
         s.jarey_first = false;
     }
+    let deuxieme = s.deuxieme;
     if !rest.iter().any(|c| !c.is_joker()) {
         close_round(&mut s, seat);
         return Ok(ThrowOut {
@@ -808,12 +863,11 @@ pub fn throw_card(state: &GameState, seat: usize, card_id: u32) -> EResult<Throw
             was_jarey,
             closed: true,
             winner: Some(seat),
-            deuxieme: false,
+            deuxieme,
         });
     }
     s.turn = (s.turn + 1) % 4;
     begin_turn(&mut s);
-    let deuxieme = s.deuxieme;
     Ok(ThrowOut { state: s, card, was_jarey, closed: false, winner: None, deuxieme })
 }
 
@@ -825,6 +879,209 @@ pub fn pass_turn(state: &GameState) -> EResult<GameState> {
     s.turn = (s.turn + 1) % 4;
     begin_turn(&mut s);
     Ok(s)
+}
+
+// ---------- Ser9a mode (stealing mode) ----------
+//
+// Ser9a turns the table into a cheating table:
+//   - any seat may take the top card of el carta at any time (even out of
+//     turn); the hand grows 14 -> 15 -> 16,
+//   - any seat may take the latest thrown card at any time,
+//   - any seat may take a card from a neighbour (right or left seat),
+//   - a seat that stole from el carta may throw once at any time (license kept
+//     in `ser9a_stole` until that seat throws),
+//   - neighbours may hand cards to each other.
+// The normal turn order keeps running; these actions never move the turn.
+
+fn hand_full(s: &GameState, seat: usize) -> bool {
+    s.hands[seat].len() >= SER9A_HAND_MAX
+}
+
+pub fn is_neighbour(a: usize, b: usize) -> bool {
+    a < SEATS && b < SEATS && ((a + 1) % SEATS == b || (a + SEATS - 1) % SEATS == b)
+}
+
+// Any steal made on the thief's own turn counts as that turn's draw, so the
+// thief may lay melds, throw, or close a Farcha from the stolen card.
+fn apply_ser9a_turn_steal(s: &mut GameState, seat: usize) {
+    if s.turn != seat || s.jarey_first || s.farcha_laid {
+        return;
+    }
+    s.drawn = true;
+    s.farcha_option =
+        find_farcha(&s.hands[seat], true).map(|f| FarchaOption::from_farcha(seat, f, false, true));
+}
+
+#[derive(Clone, Debug)]
+pub struct Ser9aStealOut {
+    pub state: GameState,
+    pub card: Card,
+    pub reshuffled: bool,
+}
+
+pub fn ser9a_steal_deck(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<Ser9aStealOut> {
+    if !state.ser9a {
+        return Err(fail("not_ser9a", "Stealing is only allowed in Ser9a mode."));
+    }
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if seat >= SEATS {
+        return Err(fail("bad_seat", "No such seat."));
+    }
+    if hand_full(state, seat) {
+        return Err(fail("hand_full", "That hand is full (16 cards)."));
+    }
+    let mut s = state.clone();
+    let reshuffled = s.stock.is_empty() && !s.pile.is_empty();
+    let card = pick_draw_card(&mut s, rng)
+        .ok_or_else(|| fail("stock_empty", "El carta is empty."))?;
+    s.hands[seat].push(card.clone());
+    s.ser9a_stole = Some(seat);
+    apply_ser9a_turn_steal(&mut s, seat);
+    Ok(Ser9aStealOut { state: s, card, reshuffled })
+}
+
+pub fn ser9a_steal_pile(state: &GameState, seat: usize) -> EResult<Ser9aStealOut> {
+    if !state.ser9a {
+        return Err(fail("not_ser9a", "Stealing is only allowed in Ser9a mode."));
+    }
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if seat >= SEATS {
+        return Err(fail("bad_seat", "No such seat."));
+    }
+    if hand_full(state, seat) {
+        return Err(fail("hand_full", "That hand is full (16 cards)."));
+    }
+    let card = state
+        .pile
+        .last()
+        .cloned()
+        .ok_or_else(|| fail("no_discard", "There is no thrown card to take."))?;
+    let mut s = state.clone();
+    s.pile.pop();
+    s.hands[seat].push(card.clone());
+    s.deuxieme = false;
+    apply_ser9a_turn_steal(&mut s, seat);
+    Ok(Ser9aStealOut { state: s, card, reshuffled: false })
+}
+
+#[derive(Clone, Debug)]
+pub struct Ser9aNeighborOut {
+    pub state: GameState,
+    pub card: Card,
+    pub from: usize,
+}
+
+pub fn ser9a_steal_neighbor(
+    state: &GameState,
+    thief: usize,
+    victim: usize,
+    rng: &mut impl Rng,
+) -> EResult<Ser9aNeighborOut> {
+    if !state.ser9a {
+        return Err(fail("not_ser9a", "Stealing is only allowed in Ser9a mode."));
+    }
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if thief >= SEATS || victim >= SEATS || thief == victim || !is_neighbour(thief, victim) {
+        return Err(fail("not_neighbor", "You can only take from the player on your right or your left."));
+    }
+    if hand_full(state, thief) {
+        return Err(fail("hand_full", "That hand is full (16 cards)."));
+    }
+    if state.hands[victim].is_empty() {
+        return Err(fail("no_cards", "That player has no cards."));
+    }
+    let mut s = state.clone();
+    let hand = &s.hands[victim];
+    let idx = ((rng.gen::<f64>() * hand.len() as f64) as usize).min(hand.len() - 1);
+    let card = s.hands[victim].remove(idx);
+    s.hands[thief].push(card.clone());
+    apply_ser9a_turn_steal(&mut s, thief);
+    Ok(Ser9aNeighborOut { state: s, card, from: victim })
+}
+
+#[derive(Clone, Debug)]
+pub struct Ser9aGiveOut {
+    pub state: GameState,
+    pub card: Card,
+    pub to: usize,
+}
+
+pub fn ser9a_give_card(state: &GameState, from: usize, to: usize, card_id: u32) -> EResult<Ser9aGiveOut> {
+    if !state.ser9a {
+        return Err(fail("not_ser9a", "Giving cards is only allowed in Ser9a mode."));
+    }
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if from >= SEATS || to >= SEATS || from == to || !is_neighbour(from, to) {
+        return Err(fail("not_neighbor", "You can only give a card to the player on your right or your left."));
+    }
+    if hand_full(state, to) {
+        return Err(fail("hand_full", "That hand is full (16 cards)."));
+    }
+    let card = state.hands[from]
+        .iter()
+        .find(|c| c.id == card_id)
+        .cloned()
+        .ok_or_else(|| fail("not_in_hand", "That card is not in your hand."))?;
+    let mut s = state.clone();
+    s.hands[from].retain(|c| c.id != card_id);
+    s.hands[to].push(card.clone());
+    Ok(Ser9aGiveOut { state: s, card, to })
+}
+
+pub fn ser9a_throw(state: &GameState, seat: usize, card_id: u32) -> EResult<ThrowOut> {
+    if !state.ser9a {
+        return Err(fail("not_ser9a", "Out-of-turn throws are only allowed in Ser9a mode."));
+    }
+    if state.phase != "play" || state.over {
+        return Err(fail("not_playing", "The round is not in play."));
+    }
+    if state.turn == seat {
+        return throw_card(state, seat, card_id);
+    }
+    if seat >= SEATS {
+        return Err(fail("bad_seat", "No such seat."));
+    }
+    let card = state.hands[seat]
+        .iter()
+        .find(|c| c.id == card_id)
+        .cloned()
+        .ok_or_else(|| fail("not_in_hand", "That card is not in your hand."))?;
+    if card.is_joker() {
+        return Err(fail("joker_cannot_throw", "A Joker cannot be thrown. Close with a normal card."));
+    }
+    if state.ser9a_stole != Some(seat) {
+        return Err(fail("ser9a_throw", "Only the player who stole from el carta can throw out of turn."));
+    }
+    let mut s = state.clone();
+    s.hands[seat].retain(|c| c.id != card_id);
+    s.pile.push(card.clone());
+    let rest = s.hands[seat].clone();
+    s.deuxieme = !card.is_joker()
+        && rest
+            .iter()
+            .any(|c| !c.is_joker() && c.suit() == card.suit() && c.rank() == card.rank());
+    s.ser9a_stole = None;
+    let deuxieme = s.deuxieme;
+    if !rest.iter().any(|c| !c.is_joker()) {
+        close_round(&mut s, seat);
+        return Ok(ThrowOut {
+            state: s,
+            card,
+            was_jarey: false,
+            closed: true,
+            winner: Some(seat),
+            deuxieme,
+        });
+    }
+    Ok(ThrowOut { state: s, card, was_jarey: false, closed: false, winner: None, deuxieme })
 }
 
 // ---------- Leftover Jokers ----------
@@ -1035,6 +1292,7 @@ pub fn auto_play(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<
         && !s.drawn
         && !s.farcha_laid
         && s.joker_plan.is_none()
+        && !(s.ser9a && s.hands[seat].len() >= SER9A_HAND_MAX)
         && (!s.stock.is_empty() || !s.pile.is_empty())
     {
         match draw(&s, seat, rng) {
@@ -1043,7 +1301,7 @@ pub fn auto_play(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<
                 actions.push(AutoAction { kind: "draw".to_string(), card: Some(d.card), reshuffled: d.reshuffled });
             }
             Err(e) => {
-                if e.code != "stock_empty" {
+                if e.code != "stock_empty" && e.code != "hand_full" {
                     return Err(e);
                 }
             }

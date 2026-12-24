@@ -97,7 +97,7 @@ const DESIGN_W = 1440;
 const DESIGN_H = 900;
 const CARD_R = 1.72; // height / width of every card
 const W_HAND = 92;
-const W_MELD = 56;
+const W_MELD = 68;
 const W_PILE = 80;
 const W_PEND = 52;
 const W_STOCK = 74;
@@ -741,28 +741,33 @@ function scatterOf(card, fromTop) {
   const a = (h % 997) / 997;
   const b = ((h >>> 10) % 991) / 991;
   const c = ((h >>> 20) % 983) / 983;
+  const s = ((h >>> 27) % 127) / 127;
   const spread = 1 + Math.min(fromTop, 7) * 0.55;
   return {
     dx: (a - 0.5) * 46 * spread,
     dy: (b - 0.5) * 30 * spread,
     rot: (c - 0.5) * 26 * spread,
     lift: fromTop * 0.6,
+    // Each thrown card gets its own size once (stable for the whole round,
+    // including when it is thrown again after being stolen or reshuffled).
+    size: 0.86 + s * 0.24,
   };
 }
 
 function animThrow(p, card, from, power = 1) {
-  const el = makeFlyFace(card, W_PILE);
+  const sc = scatterOf(card, 0);
+  const w = W_PILE * sc.size;
+  const el = makeFlyFace(card, w);
   sound.play(panFor(p));
   const fast = clamp(power, 0.55, 1.9);
-  fly(el, from, { x: PILE.x + rnd(-10, 10), y: PILE.y + rnd(-8, 8) }, {
+  fly(el, from, { x: PILE.x + sc.dx, y: PILE.y + sc.dy }, {
     rot0: rnd(-26, 26),
-    rot1: rnd(-14, 14),
+    rot1: sc.rot,
     arc: (p === 0 ? 76 : 52) * fast,
     dur: Math.round(360 / fast),
     done: () => {
       if (!G || G.hidePile !== card.id) return;
       G.hidePile = null;
-      G.landPile = true;
       if (!drag) render();
     },
   });
@@ -1102,7 +1107,7 @@ function scheduleBotTurn() {
         }
       }
     }
-    if (!took) {
+    if (!took && !G.drawn && !G.jareyFirst) {
       const d = draw(G, p);
       if (d.ok) {
         adopt(d.state);
@@ -1111,7 +1116,8 @@ function scheduleBotTurn() {
         return actionError(d);
       }
     }
-    // Farcha is offered on the 15-card hand after the draw or the take.
+    // Farcha is offered on the 15-card hand after the draw, the take or an
+    // own-turn Ser9a steal.
     if (!took && G.farchaOption && G.farchaOption.seat === p) {
       const f = botFarcha(G, p);
       if (!f.ok) return actionError(f);
@@ -1332,18 +1338,19 @@ function takeLatestCard() {
 
 function humanThrow(card, auto = false, src = null, power = 1) {
   if (!card) return;
-  if (humanTurnReady() && onlineMode()) {
-    if (online.spectator) return;
-    online.throwPower = power;
-    sendAction('throw', { cardId: card.id });
-    return;
-  }
   const myTurn = humanTurnReady();
   const ser9aThrowNow = !myTurn && ser9aThrowReady();
   if (!myTurn && !ser9aThrowNow) {
     if (G && G.ser9a && ser9aReady() && G.ser9aStole !== 0) {
       actionError({ error: { message: 'Only the player who stole from el carta can throw out of turn.' } });
     }
+    return;
+  }
+  if (onlineMode()) {
+    if (online.spectator) return;
+    online.throwPower = power;
+    if (myTurn) sendAction('throw', { cardId: card.id });
+    else sendAction('ser9a-throw', { cardId: card.id });
     return;
   }
   const from = src || cardSource(card.id, G);
@@ -1488,10 +1495,11 @@ function addCardsToMeld(cards, index) {
   render();
 }
 
-// ---------- Ser9a mode (stealing mode, local play) ----------
+// ---------- Ser9a mode (stealing mode) ----------
 
 function ser9aReady() {
-  return !!(G && G.ser9a && !onlineMode() && !paused && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult);
+  if (onlineMode() && online.spectator) return false;
+  return !!(G && G.ser9a && !paused && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult);
 }
 
 // Out-of-turn throw is open only to the seat that stole from el carta.
@@ -1503,7 +1511,7 @@ function ser9aThrowReady() {
 // trail per source (deck, thrown pile, neighbour, give).
 function ser9aFly(card, from, to, kind) {
   if (!fxLayer) return;
-  const el = kind === 'deck' ? makeFlyBack(60) : makeFlyFace(card, W_HAND);
+  const el = kind === 'deck' || !card ? makeFlyBack(60) : makeFlyFace(card, W_HAND);
   el.classList.add('fast-steal', `fast-${kind}`);
   fly(el, from, to, { rot0: 0, rot1: 0, arc: 0, dur: 1 });
 }
@@ -1513,6 +1521,10 @@ function ser9aDeckSteal() {
   if (G.hands[0].length >= 16) {
     sound.error();
     toast('Your hand is full (16 cards). Lay melds or throw.');
+    return;
+  }
+  if (onlineMode()) {
+    sendAction('ser9a-steal-deck');
     return;
   }
   const res = ser9aStealDeck(G, 0);
@@ -1540,6 +1552,10 @@ function ser9aPileSteal() {
     toast('Your hand is full (16 cards). Lay melds or throw.');
     return;
   }
+  if (onlineMode()) {
+    sendAction('ser9a-steal-pile');
+    return;
+  }
   const res = ser9aStealPile(G, 0);
   if (!res.ok) return actionError(res);
   adopt(res.state);
@@ -1564,6 +1580,10 @@ function ser9aStealFrom(seat) {
     toast('Your hand is full (16 cards). Lay melds or throw.');
     return;
   }
+  if (onlineMode()) {
+    sendAction('ser9a-steal-neighbor', { from: seat });
+    return;
+  }
   const res = ser9aStealNeighbor(G, 0, seat);
   if (!res.ok) return actionError(res);
   adopt(res.state);
@@ -1579,6 +1599,13 @@ function ser9aStealFrom(seat) {
 
 function ser9aGive(seat, card) {
   if (!ser9aReady() || !card) return;
+  if (onlineMode()) {
+    sendAction('ser9a-give', { to: seat, cardId: card.id });
+    pending = pending.filter((id) => id !== card.id);
+    selected.clear();
+    render();
+    return;
+  }
   const from = handSlotCenterId(G, card.id, []);
   const res = ser9aGiveCard(G, 0, seat, card.id);
   if (!res.ok) return actionError(res);
@@ -1622,7 +1649,25 @@ function ser9aNeighborByName(token) {
   }) || null;
 }
 
-// Private message to a neighbour: "/Sinek do you have 7♥?" or "/Sinek give 7♥".
+// A neighbour hands a card to you (private chat request or random give).
+function ser9aNeighborGive(target, card) {
+  if (!ser9aReady() || !card) return { ok: false, error: { message: 'No card to give.' } };
+  if (G.hands[0].length >= 16) return { ok: false, error: { message: 'Your hand is full (16 cards).' } };
+  const res = ser9aGiveCard(G, target, 0, card.id);
+  if (!res.ok) return res;
+  adopt(res.state);
+  pending = pending.filter((id) => id !== res.card.id);
+  selected.clear();
+  takeCacheState = null;
+  const to = handSlotCenterId(G, res.card.id, []);
+  ser9aFly(res.card, seatPos(target), to, 'give');
+  sound.pick();
+  G.msg = `${NAMES[target]} gave you ${cardName(res.card)}. Your hand: ${G.hands[0].length} cards.`;
+  return res;
+}
+
+// Private message to a neighbour: "/Sinek 7♥" asks if he holds it, and
+// "/Sinek give 7♥" / "/Sinek give random" asks the neighbour to hand it over.
 // The message only ever goes to that one neighbour and only to the two seats
 // beside you. A neighbour answers honestly whether he holds the card.
 function sendSer9aChat(text) {
@@ -1649,35 +1694,66 @@ function sendSer9aChat(text) {
   const body = m[2].trim();
   ser9aTarget = target;
   if (!body) {
+    clear();
     render();
     return;
   }
+  if (onlineMode()) {
+    if (!online.ws || online.ws.readyState !== WebSocket.OPEN) return;
+    try {
+      online.ws.send(JSON.stringify({ type: 'chat', text: body, to: target }));
+    } catch {}
+    clear();
+    render();
+    return;
+  }
+  const first = (NAMES[target] || '').split(/\s+/)[0] || 'right';
+  const botSays = (reply) => ser9aChat.push({ from: target, to: 0, text: reply });
   ser9aChat.push({ from: 0, to: target, text: body });
-  const giveMatch = body.match(/^give\s+(.+)$/i);
+  const giveMatch = body.match(/^(?:give(?:\s+me)?|send(?:\s+me)?|hand(?:\s+me)?)\b\s*(.*)$/i);
   const ref = parseCardRef(giveMatch ? giveMatch[1] : body);
   if (giveMatch) {
-    const card = ref ? G.hands[0].find((c) => !c.j && c.r === ref.r && c.s === ref.s) : null;
-    if (!card) {
-      ser9aChat.push({ from: target, to: 0, text: ref ? `You do not have ${ref.text}.` : 'Which card? Write /Name give 7♥.' });
+    const rest = giveMatch[1].trim();
+    const targetHand = G.hands[target] || [];
+    const wantsRandom = /^(?:random|any|anything|any\s*card|one|a\s*card|card|me\s+a\s+card|me\s+one)?$/i.test(rest);
+    if (wantsRandom) {
+      if (!targetHand.length) botSays('I have no cards.');
+      else if (G.hands[0].length >= 16) botSays('Your hand is full (16 cards).');
+      else {
+        const card = targetHand[Math.floor(Math.random() * targetHand.length)];
+        const gv = ser9aNeighborGive(target, card);
+        if (gv.ok) botSays(`Here is ${cardName(card)}.`);
+        else botSays(gv.error.message);
+      }
+    } else if (!ref) {
+      botSays(`Which card? Write /${first} give 7♥ or /${first} give random.`);
     } else {
-      ser9aChat.push({ from: target, to: 0, text: 'Ok.' });
-      clear();
-      render();
-      ser9aGive(target, card);
-      return;
+      const card = targetHand.find((c) => !c.j && c.r === ref.r && c.s === ref.s);
+      if (!card) botSays(`No, I do not have ${ref.text}.`);
+      else if (G.hands[0].length >= 16) botSays('Your hand is full (16 cards).');
+      else {
+        const gv = ser9aNeighborGive(target, card);
+        if (gv.ok) botSays(`Here is ${ref.text}.`);
+        else botSays(gv.error.message);
+      }
     }
   } else if (ref) {
-    const has = G.hands[target].some((c) => !c.j && c.r === ref.r && c.s === ref.s);
-    ser9aChat.push({ from: target, to: 0, text: has ? `Yes, I have ${ref.text}.` : `No, I do not have ${ref.text}.` });
+    const has = (G.hands[target] || []).some((c) => !c.j && c.r === ref.r && c.s === ref.s);
+    botSays(
+      has
+        ? `Yes, I have ${ref.text}. Ask /${first} give ${ref.text} if you want it.`
+        : `No, I do not have ${ref.text}.`
+    );
   } else {
-    ser9aChat.push({ from: target, to: 0, text: 'Ok.' });
+    botSays('Ok.');
   }
   if (ser9aChat.length > 80) ser9aChat = ser9aChat.slice(-80);
   clear();
   render();
 }
 
-// Bots also steal from el carta / the thrown pile now and then in Ser9a mode.
+// Bots also steal from el carta, the thrown pile and their neighbours, and
+// use the el-carta out-of-turn throw license, in Ser9a mode.
 function scheduleSer9aBot() {
   if (!G || !G.ser9a || onlineMode() || ser9aBotTimer) return;
   const g = G;
@@ -1692,22 +1768,57 @@ function scheduleSer9aBot() {
     const seats = [1, 2, 3].filter((x) => G.hands[x].length < 16);
     if (seats.length && Math.random() < 0.8) {
       const seat = seats[Math.floor(Math.random() * seats.length)];
-      const useDeck = (G.stock.length > 0 || G.pile.length > 0) && Math.random() < 0.6;
+      const canDeck = G.stock.length > 0 || G.pile.length > 0;
+      const canPile = G.pile.length > 0;
+      const neighbours = [1, -1]
+        .map((d) => (seat + d + 4) % 4)
+        .filter((v) => G.hands[v] && G.hands[v].length > 0);
+      const roll = Math.random();
+      const victim = neighbours.length && roll < 0.38 ? neighbours[Math.floor(Math.random() * neighbours.length)] : null;
       let res = null;
-      if (useDeck) {
+      if (victim != null) {
+        res = ser9aStealNeighbor(G, seat, victim);
+        if (res.ok) {
+          adopt(res.state);
+          ser9aFly(res.card, seatPos(victim), seatPos(seat), 'neighbor');
+        }
+      } else if (canDeck && Math.random() < 0.62) {
         res = ser9aStealDeck(G, seat);
         if (res.ok) {
           adopt(res.state);
           ser9aFly(res.card, DECK, seatPos(seat), 'deck');
         }
-      } else if (G.pile.length) {
+      } else if (canPile) {
         res = ser9aStealPile(G, seat);
         if (res.ok) {
           adopt(res.state);
           ser9aFly(res.card, { x: PILE.x, y: PILE.y }, seatPos(seat), 'pile');
         }
+      } else if (canDeck) {
+        res = ser9aStealDeck(G, seat);
+        if (res.ok) {
+          adopt(res.state);
+          ser9aFly(res.card, DECK, seatPos(seat), 'deck');
+        }
       }
-      if (res && res.ok) render();
+      if (res && res.ok) {
+        takeCacheState = null;
+        render();
+        // A bot that stole from el carta may use its out-of-turn throw too.
+        if (G.ser9aStole === seat && G.turn !== seat && Math.random() < 0.3) {
+          const normals = G.hands[seat].filter((c) => !c.j);
+          if (normals.length) {
+            const card = normals[Math.floor(Math.random() * normals.length)];
+            const th = ser9aThrow(G, seat, card.id);
+            if (th.ok) {
+              const flash = `${NAMES[seat]} stole from el carta and threw ${cardName(th.card)}.${th.deuxieme ? ' Deuxième!' : ''}`;
+              finishThrowUI(th, seat, seatPos(seat), flash);
+              scheduleSer9aBot();
+              return;
+            }
+          }
+        }
+      }
     }
     scheduleSer9aBot();
   }, 4800 + Math.random() * 4200);
@@ -1963,7 +2074,7 @@ window.addEventListener('pointerup', (e) => {
     const z = zoneAt(e.clientX, e.clientY);
     const zname = z ? z.dataset.zone : null;
     if (!d.moved || zname === 'hand') {
-      if (G.ser9a && !onlineMode()) ser9aDeckSteal();
+      if (G.ser9a && ser9aReady()) ser9aDeckSteal();
       else humanDraw();
     } else render();
     return;
@@ -2009,7 +2120,12 @@ window.addEventListener('pointerup', (e) => {
     const multi = d.cards.length > 1;
     const centerDrop =
       zname !== 'stage' && zname !== 'meld' && zname !== 'hand' && inCenterArea(f);
-    if (humanTurnReady() && centerDrop && centerPlacementAttempt(d.cards)) {
+    // Dropping the last card(s) from your hand in the centre is always a
+    // closing throw, never a meld placement: a player must keep one card, so
+    // there is nothing to place. This is what wrongly added +50 on the final
+    // card of a round.
+    const canPlaceInCentre = !G.farchaLaid && G.hands[0].length > d.cards.length;
+    if (humanTurnReady() && canPlaceInCentre && centerDrop && centerPlacementAttempt(d.cards)) {
       selected.clear();
       centerPenaltyAction();
       return;
@@ -2169,7 +2285,7 @@ function chipHTML(i) {
   const cls = i === 1 ? 'seat1' : i === 2 ? 'seat2' : 'seat3';
   const n = countFor(i);
   const steal =
-    G.ser9a && !onlineMode() && (i === 1 || i === 3) && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult
+    G.ser9a && !(onlineMode() && online.spectator) && (i === 1 || i === 3) && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult
       ? `<button class="steal-btn" data-action="ser9a-steal" data-seat="${i}" title="Take a card from ${escapeHTML(NAMES[i])}" aria-label="Steal a card from ${escapeHTML(NAMES[i])}">✋</button>`
       : '';
   return `<div class="chip ${cls} ${active && playing ? 'active' : ''}" data-seat="${i}">
@@ -2241,7 +2357,7 @@ function meldHTML(m, idx, opt = null) {
   const isNew = !seenMelds.has(key);
   seenMelds.add(key);
   const w = opt ? opt.w : W_MELD;
-  const lap = opt ? opt.lap : 20;
+  const lap = opt ? opt.lap : 24;
   const cards = orderMeldCards(m.cards)
     .map((c, i) => {
       const lapStyle = i ? `margin-left:-${lap}px;` : '';
@@ -2301,8 +2417,8 @@ function meldslotsHTML() {
   for (let i = 0; i < SLOT_COUNT; i++) {
     const list = buckets[i];
     const many = list.length > 1;
-    const w = many ? 36 : 44;
-    const lap = many ? 16 : 20;
+    const w = many ? 46 : 56;
+    const lap = many ? 20 : 26;
     const body = list.length
       ? `<div class="slot-stack">${list
           .map((item) => {
@@ -2361,8 +2477,9 @@ function pileHTML() {
     const fromTop = shown.length - 1 - i;
     if (G.hidePile === card.id && fromTop === 0) return;
     const sc = scatterOf(card, fromTop);
-    const land = fromTop === 0 && G.landPile ? 'land' : '';
-    out += `<div class="pilecard c card3d ${land}" style="left:${(left + sc.dx).toFixed(1)}px;top:${(topY + sc.dy + sc.lift).toFixed(1)}px;z-index:${17 + i};transform:rotate(${sc.rot.toFixed(1)}deg);${cardStyle(card, W_PILE)}"></div>`;
+    const w = W_PILE * sc.size;
+    const ch = w * CARD_R;
+    out += `<div class="pilecard c card3d" style="left:${(PILE.x - w / 2 + sc.dx).toFixed(1)}px;top:${(PILE.y - ch / 2 + sc.dy + sc.lift).toFixed(1)}px;z-index:${17 + i};transform:rotate(${sc.rot.toFixed(1)}deg);${cardStyle(card, w)}"></div>`;
   });
   return out;
 }
@@ -2593,6 +2710,7 @@ function resultHTML() {
 function chatHTML() {
   if (!online.room) return '';
   const lines = online.chat
+    .filter((m) => !m.private)
     .slice(-40)
     .map((m) => {
       const mine = !online.spectator && m.seat === 0;
@@ -2609,11 +2727,15 @@ function chatHTML() {
   </div>`;
 }
 
-// Private neighbour chat for Ser9a mode (local play). One conversation at a
-// time: the player on the right or the player on the left.
+// Private neighbour chat for Ser9a mode. One conversation at a time: the
+// player on the right or the player on the left. Online, the server only
+// relays whispers between the two neighbours involved.
 function ser9aChatHTML() {
   if (ser9aTarget !== 1 && ser9aTarget !== 3) ser9aTarget = 1;
-  const lines = ser9aChat
+  const source = onlineMode()
+    ? online.chat.filter((m) => m.private).map((m) => ({ from: m.seat, to: m.to, text: m.text }))
+    : ser9aChat;
+  const lines = source
     .filter((m) => (m.from === 0 && m.to === ser9aTarget) || (m.from === ser9aTarget && m.to === 0))
     .slice(-30)
     .map((m) => {
@@ -2654,8 +2776,7 @@ function gameHTML() {
     ${handHTML()}
     <div class="deck-stack ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${G.ser9a ? 'Ser9a: drag el carta at any time to steal the top card' : stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
     ${scoresHTML()}
-    ${chatHTML()}
-    ${!online.room && G.ser9a ? ser9aChatHTML() : ''}
+    ${G.ser9a && !(onlineMode() && online.spectator) ? ser9aChatHTML() : chatHTML()}
     ${online.spectator ? `<div class="watchbar">Watching table ${escapeHTML(online.room?.code || '')} · <button class="watch-leave" data-action="online-leave">Leave</button></div>` : ''}
     ${G.phase === 'frich' && G.frich && !online.spectator ? frichHTML() : ''}
     ${G.jokerPlan ? jokerHTML() : ''}
@@ -2707,8 +2828,8 @@ const HELP_ROWS = [
     'Drag el carta into your hand; when it runs out, drag it to shuffle the thrown pile. Tap cards to select several, drag to reorder them even while another seat plays, and drag a run or set onto a slot to lay it. Throw by dragging a card to the centre pile or near the deck. In online rooms the chat sits under the scores. When the clock runs out (45 s by default, set in Settings), the table draws for you if needed and throws a random normal card. Esc or Menu pauses; fullscreen and the café radio sit in the corner.',
   ],
   [
-    'Ser9a mode (local play)',
-    'Turn Ser9a on in Settings for a stealing table with the three bots. Drag el carta or tap the thrown pile at any time to steal, even out of turn: your hand goes 14 → 15 or 15 → 16 and the other hand goes down. Tap ✋ on a neighbour’s name plate, or drop a card on it, to take from or give to the player on your right or left. After a steal from el carta you may throw at any time until you do. Deuxième is announced on the table when a thrown card is locked. Whisper with /Name: /Sinek 7♥ asks if he has it (he answers honestly), /Sinek give 7♥ gives the card. Ser9a is local only; online tables keep the normal rules.',
+    'Ser9a mode',
+    'Turn Ser9a on in Settings or in an online room before the deal. Drag el carta or tap the thrown pile at any time to steal, even out of turn: your hand goes 14 → 15 or 15 → 16 and the other hand goes down. Tap ✋ on a neighbour’s name plate, or drop a card on it, to take from or give to the player on your right or left. After a steal from el carta you may throw at any time until you do. Deuxième is announced on the table when a thrown card is locked. Whisper with /Name: /Sinek 7♥ asks if he has it, /Sinek give 7♥ or /Sinek give random asks for the card. Only you and that neighbour see private whispers.',
   ],
 ];
 
@@ -2759,8 +2880,9 @@ function menuHelpHTML() {
     ${helpListHTML()}`;
 }
 
-// Local table settings: thinking time, opening Man3a, frich vote, Ser9a mode.
-function settingsHTML() {
+// Table settings: thinking time, opening Man3a, frich vote, Ser9a mode.
+// `onlineHost` swaps the footer note and wires changes to the online room.
+function settingsHTML(onlineHost = false) {
   const fill = (v, min, max) => `${(((v - min) / (max - min)) * 100).toFixed(1)}%`;
   const think = SETTINGS.thinkSeconds;
   const need = SETTINGS.man3a;
@@ -2782,7 +2904,7 @@ function settingsHTML() {
     </div>
     ${toggle('frichEveryRound', 'Frich vote every round', 'All four “yes” cancels the deal in every round, not only round 1.', SETTINGS.frichEveryRound)}
     ${toggle('ser9a', 'Ser9a stealing mode', 'Cheat table: steal from el carta, the thrown pile or a neighbour, throw out of turn after a deck steal, and whisper to your neighbours with /Name.', SETTINGS.ser9a)}
-    <p class="set-note">Changes apply to the next local match (you against Sinek, Am Salah and Khalti Zohra). Online tables keep the server rules.</p>
+    <p class="set-note">${onlineHost ? 'Changes update this online room for everyone before the deal.' : 'Changes apply to the next local match (you against Sinek, Am Salah and Khalti Zohra). Online tables use the room settings set by the host.'}</p>
   </div>`;
 }
 
@@ -2896,10 +3018,12 @@ function waitingPanelHTML() {
     actions = `<p class="door-note">The table is full — you are watching as a guest. The host starts when everyone is ready.</p>`;
   } else if (isHost) {
     actions = `<div class="goal-row"><span class="goal-label">Target</span><div class="goal-chips">${goals}</div></div>
+      ${settingsHTML(true)}
       <button class="m-btn brass" data-action="online-start">Start the match</button>
       <p class="door-note">${humans >= 4 ? 'Four seats full — every seat plays.' : 'Empty seats are taken by the house bots (Sinek, Am Salah, Khalti Zohra) when you start.'}</p>`;
   } else {
-    actions = `<p class="door-note">You are seated. Waiting for the host to start the match — target ${r.goal}.</p>`;
+    const roomNote = `Target ${r.goal} · Man3a ${r.man3a ?? 71} · ${r.thinkSeconds ?? 45}s turns${r.frichEveryRound === false ? ' · Frich round 1 only' : ' · Frich every round'}${r.ser9a ? ' · Ser9a stealing mode' : ''}`;
+    actions = `<p class="door-note">You are seated. Waiting for the host to start the match — ${escapeHTML(roomNote)}.</p>`;
   }
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
     <p class="door-ar" lang="ar" dir="rtl">${online.spectator ? 'مشاهدة' : 'أهلاً وسهلاً'}</p>
@@ -3301,7 +3425,7 @@ function onlineConnect(opts) {
     const pj = online.pendingJoin;
     if (!pj) return;
     if (pj.mode === 'create') {
-      ws.send(JSON.stringify({ type: 'create', name: pj.name, goal: online.room?.goal || TARGETS[0] }));
+      ws.send(JSON.stringify({ type: 'create', name: pj.name, ...onlineSettingsPayload(online.room?.goal || TARGETS[0]) }));
     } else {
       ws.send(JSON.stringify({ type: 'join', room: pj.code, name: pj.name, token: pj.token || '' }));
     }
@@ -3429,16 +3553,41 @@ function sendAction(action, fields = {}) {
   return true;
 }
 
+function onlineSettingsPayload(goalOverride) {
+  const r = online.room || {};
+  return {
+    goal: goalOverride || r.goal || TARGETS[0],
+    thinkSeconds: SETTINGS.thinkSeconds,
+    man3a: SETTINGS.man3a,
+    frichEveryRound: SETTINGS.frichEveryRound,
+    ser9a: SETTINGS.ser9a,
+  };
+}
+
+function adoptRoomSettings(r) {
+  if (!r) return;
+  if (typeof r.thinkSeconds === 'number') SETTINGS.thinkSeconds = clampInt(r.thinkSeconds, 10, 120, DEFAULT_SETTINGS.thinkSeconds);
+  if (typeof r.man3a === 'number') SETTINGS.man3a = clampInt(r.man3a, 30, 150, DEFAULT_SETTINGS.man3a);
+  if (typeof r.frichEveryRound === 'boolean') SETTINGS.frichEveryRound = r.frichEveryRound;
+  if (typeof r.ser9a === 'boolean') SETTINGS.ser9a = r.ser9a;
+  saveSettings();
+}
+
 function onlineStart(goal) {
   if (!online.ws || online.ws.readyState !== WebSocket.OPEN) return;
-  online.ws.send(JSON.stringify({ type: 'start', goal: goal || online.room?.goal || TARGETS[0] }));
+  online.ws.send(JSON.stringify({ type: 'start', ...onlineSettingsPayload(goal || online.room?.goal || TARGETS[0]) }));
+}
+
+function onlineSetSettings(patch = {}) {
+  if (!online.ws || online.ws.readyState !== WebSocket.OPEN || !online.room?.host) return;
+  const payload = { ...onlineSettingsPayload(patch.goal), ...patch };
+  online.room = { ...online.room, ...payload };
+  online.ws.send(JSON.stringify({ type: 'setGoal', ...payload }));
+  render();
 }
 
 function onlineSetGoal(goal) {
-  if (!online.ws || online.ws.readyState !== WebSocket.OPEN || !online.room?.host) return;
-  online.room.goal = goal;
-  online.ws.send(JSON.stringify({ type: 'setGoal', goal }));
-  render();
+  onlineSetSettings({ goal });
 }
 
 function sendChat(text) {
@@ -3482,8 +3631,15 @@ function handleOnlineMessage(msg) {
   if (msg.type === 'state') return handleOnlineState(msg);
   if (msg.type === 'spectator') return handleOnlineSpectator(msg);
   if (msg.type === 'chat') {
-    online.chat.push({ seat: msg.seat, name: msg.name, text: msg.text, ts: msg.ts });
-    if (online.chat.length > 80) online.chat = online.chat.slice(-80);
+    online.chat.push({
+      seat: msg.seat,
+      to: msg.to,
+      name: msg.name,
+      text: msg.text,
+      ts: msg.ts,
+      private: msg.private === true,
+    });
+    if (online.chat.length > 160) online.chat = online.chat.slice(-160);
     sound.click();
     render();
     return;
@@ -3527,7 +3683,8 @@ function handleOnlineLobby(msg) {
   online.error = '';
   online.busy = false;
   online.spectator = r.spectator === true || r.seat === -1;
-  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-80);
+  if (r.host && !r.started) adoptRoomSettings(r);
+  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-160);
   if (r.token) {
     online.token = r.token;
     saveToken(r.code, r.token);
@@ -3556,7 +3713,7 @@ function handleOnlineState(msg) {
   online.error = '';
   online.busy = false;
   online.spectator = false;
-  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-80);
+  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-160);
   if (r.token) {
     online.token = r.token;
     saveToken(r.code, r.token);
@@ -3578,7 +3735,7 @@ function handleOnlineSpectator(msg) {
   online.busy = false;
   online.spectator = true;
   online.token = null;
-  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-80);
+  if (Array.isArray(msg.chat)) online.chat = msg.chat.slice(-160);
   ensureUrlRoom(r.code);
   if (!r.started || !msg.state) {
     online.view = 'watch';
@@ -3658,7 +3815,15 @@ function adoptOnlineState(msg) {
     if (drag) cancelDrag();
   }
 
-  if (ev && (kind === 'draw' || kind === 'take')) {
+  if (
+    ev &&
+    (kind === 'draw' ||
+      kind === 'take' ||
+      kind === 'ser9a-deck' ||
+      kind === 'ser9a-pile' ||
+      kind === 'ser9a-neighbor' ||
+      kind === 'ser9a-give')
+  ) {
     pending = [];
     selected.clear();
     if (drag) cancelDrag();
@@ -3666,9 +3831,36 @@ function adoptOnlineState(msg) {
 
   let flyingFrom = null;
   let hidePileId = null;
-  if (ev && ((kind === 'throw' && ev.card) || (kind === 'timeout' && ev.card))) {
+  if (ev && ((kind === 'throw' && ev.card) || (kind === 'timeout' && ev.card) || (kind === 'ser9a-throw' && ev.card))) {
     flyingFrom = actor === 0 && prev ? cardSource(ev.card.id, prev) : seatPos(actor);
     hidePileId = ev.card.id;
+  }
+
+  // Subtle Ser9a steal flights replayed after the state is drawn.
+  const stealFlights = [];
+  if (ev && !duplicate) {
+    const ownTarget = (card) => (card && s.hands[0] ? handSlotCenterId(s, card.id, []) : seatPos(0));
+    if (kind === 'ser9a-deck') {
+      stealFlights.push({ card: actor === 0 ? ev.card : null, from: DECK, to: actor === 0 ? ownTarget(ev.card) : seatPos(actor), kind: 'deck' });
+    } else if (kind === 'ser9a-pile') {
+      stealFlights.push({ card: actor === 0 ? ev.card : null, from: { x: PILE.x, y: PILE.y }, to: actor === 0 ? ownTarget(ev.card) : seatPos(actor), kind: 'pile' });
+    } else if (kind === 'ser9a-neighbor') {
+      if (actor === 0) {
+        stealFlights.push({ card: ev.card, from: seatPos(ev.from), to: ownTarget(ev.card), kind: 'neighbor' });
+      } else if (ev.from === 0) {
+        stealFlights.push({ card: ev.card, from: { x: FW / 2 - 20, y: FH - 140 }, to: seatPos(actor), kind: 'neighbor' });
+      } else {
+        stealFlights.push({ card: null, from: seatPos(ev.from), to: seatPos(actor), kind: 'neighbor' });
+      }
+    } else if (kind === 'ser9a-give') {
+      if (actor === 0) {
+        stealFlights.push({ card: ev.card || null, from: seatPos(0), to: seatPos(ev.to), kind: 'give' });
+      } else if (ev.to === 0) {
+        stealFlights.push({ card: ev.card || null, from: seatPos(actor), to: ownTarget(ev.card), kind: 'give' });
+      } else {
+        stealFlights.push({ card: null, from: seatPos(actor), to: seatPos(ev.to), kind: 'give' });
+      }
+    }
   }
 
   const entering = [];
@@ -3701,7 +3893,7 @@ function adoptOnlineState(msg) {
     }
   }
 
-  const delayResult = !!(ev && (kind === 'throw' || kind === 'timeout') && ev.closed && s.phase === 'roundOver' && !s.jokerPlan);
+  const delayResult = !!(ev && (kind === 'throw' || kind === 'timeout' || kind === 'ser9a-throw') && ev.closed && s.phase === 'roundOver' && !s.jokerPlan);
   if (delayResult) s.showResult = false;
 
   if (hidePileId && s.pile.length && s.pile[s.pile.length - 1].id === hidePileId) s.hidePile = hidePileId;
@@ -3724,10 +3916,12 @@ function adoptOnlineState(msg) {
     } else if (kind === 'take') {
       if (actor !== 0 && actor >= 0) animBotTake(actor, ev.card);
       else sound.take();
-    } else if ((kind === 'throw' || kind === 'timeout') && ev.card) {
+    } else if ((kind === 'throw' || kind === 'timeout' || kind === 'ser9a-throw') && ev.card) {
       if (flyingFrom) animThrow(actor, ev.card, flyingFrom, actor === 0 ? online.throwPower || 1 : 1);
       else sound.play(panFor(actor >= 0 ? actor : 0));
       online.throwPower = 1;
+    } else if (kind === 'ser9a-deck' || kind === 'ser9a-pile' || kind === 'ser9a-neighbor' || kind === 'ser9a-give') {
+      sound.pick();
     } else if (kind === 'stage') {
       if (ev.action === 'farcha') {
         if (ev.complete === false) sound.meld();
@@ -3763,6 +3957,7 @@ function adoptOnlineState(msg) {
 
   lastTickSec = null;
   render();
+  for (const f of stealFlights) ser9aFly(f.card, f.from, f.to, f.kind);
   enterIds = new Set();
   enterDelay = new Map();
   enterFrom = new Map();
@@ -4094,7 +4289,7 @@ document.addEventListener('click', (e) => {
   }
   if (a === 'online-rematch') {
     sound.click();
-    sendAction('newMatch', online.room?.goal ? { goal: online.room.goal } : {});
+    sendAction('newMatch', onlineSettingsPayload(online.room?.goal));
     return;
   }
   if (a === 'online-leave') {
@@ -4327,6 +4522,18 @@ document.addEventListener('input', (e) => {
   syncAudioUI();
 });
 
+function maybeUpdateOnlineSettings(key) {
+  if (onlineMode() && online.room && !online.room.started && online.room.host && !online.spectator) {
+    onlineSetSettings({ [key]: SETTINGS[key] });
+  }
+}
+
+document.addEventListener('change', (e) => {
+  const set = e.target.closest ? e.target.closest('[data-setting]') : null;
+  if (!set) return;
+  maybeUpdateOnlineSettings(set.dataset.setting);
+});
+
 // Mouse wheel over a settings slider changes it by one step (scrollable slider).
 document.addEventListener(
   'wheel',
@@ -4340,6 +4547,7 @@ document.addEventListener(
     if (next !== Number(inp.value)) {
       inp.value = String(next);
       syncSettingUI(inp);
+      maybeUpdateOnlineSettings(inp.dataset.setting);
     }
   },
   { passive: false }

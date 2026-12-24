@@ -237,11 +237,10 @@ a{color:inherit}
   background:rgba(0,0,0,.32);box-shadow:0 12px 20px rgba(0,0,0,.5);
 }
 .pilecard{position:absolute;z-index:17;pointer-events:none}
-.pilecard.land{animation:land .24s cubic-bezier(.2,.8,.3,1)}
+.pilecard.land{animation:land .22s ease-out}
 @keyframes land{
-  0%{transform:scale(1.13) translateY(-4px)}
-  60%{transform:scale(.975)}
-  100%{transform:none}
+  0%{translate:0 -3px;filter:brightness(1.14)}
+  100%{translate:0 0;filter:none}
 }
 
 /* ---------- five meld slots + Man3a counter ---------- */
@@ -1154,12 +1153,14 @@ body.portrait .rotate{display:flex}
 
 /* ---------- melds in front of each seat ---------- */
 
-.meldzone.owner2{left:calc(var(--fw) / 2 - 330px);top:130px;width:660px;height:190px}
-.meldzone.owner2 .meld-list{top:0;justify-content:center;align-content:flex-start;gap:10px 10px}
-.meldzone.seat-left,.meldzone.seat-right{top:calc(var(--fh) / 2 - 270px);width:252px;height:210px}
-.meldzone.seat-left{left:14px}
-.meldzone.seat-right{left:calc(var(--fw) - 266px)}
-.meldzone.seat-left .meld-list,.meldzone.seat-right .meld-list{top:0;justify-content:center;align-content:flex-start;gap:8px 8px}
+.meldzone.owner2{left:calc(var(--fw) / 2 - 260px);top:130px;width:520px;height:190px;display:block}
+.meldzone.owner2 .meld-list{top:0;justify-content:center;align-content:flex-start;flex-flow:row wrap;gap:10px 12px}
+.meldzone.seat-left,.meldzone.seat-right{top:calc(var(--fh) / 2 - 190px);width:360px;height:230px}
+.meldzone.seat-left{left:206px}
+.meldzone.seat-right{left:calc(var(--fw) - 566px)}
+.meldzone.seat-left .meld-list,.meldzone.seat-right .meld-list{top:0;align-content:flex-start;flex-flow:row wrap;gap:10px 12px}
+.meldzone.seat-left .meld-list{justify-content:flex-start}
+.meldzone.seat-right .meld-list{justify-content:flex-end}
 
 /* ---------- Man3a counter: brighter glass ---------- */
 

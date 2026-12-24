@@ -1302,4 +1302,64 @@ test('adapter: Ser9a mode steals from el carta, the pile and a neighbour; only a
   const plain = fakeState([hand], {});
   assert.equal(ser9aStealDeck(plain, 0).error.code, 'not_ser9a');
   assert.equal(ser9aStealPile(plain, 0).error.code, 'not_ser9a');
+  // A neighbour steal never grants the out-of-turn throw license.
+  assert.equal(ser9aThrow(sn.state, 0, 't-0-2').error.code, 'ser9a_throw');
+});
+
+test('adapter: Ser9a steals on your own turn count as the draw, so you can throw or Farcha right away', () => {
+  const hand = [tcard(0, 2), tcard(0, 3), tcard(0, 4)];
+  const s = fakeState([hand, [tcard(1, 9)], [], [tcard(3, 12)]], {
+    ser9a: true,
+    turn: 0,
+    drawn: false,
+    stock: [tcard(2, 5)],
+    pile: [tcard(3, 7)],
+  });
+  // 14-card hand? Even a short hand needs the draw; a neighbour steal supplies it.
+  const sn = ser9aStealNeighbor(s, 0, 1, { rng: () => 0 });
+  assert.equal(sn.ok, true);
+  assert.equal(sn.state.drawn, true);
+  assert.equal(sn.state.hands[0].length, 4);
+  const th = throwCard(sn.state, 0, 't-0-2');
+  assert.equal(th.ok, true, 'throwing after a same-turn neighbour steal must be legal');
+  assert.equal(th.state.turn, 1);
+  assert.equal(th.state.ser9aStole, null, 'a neighbour steal is not a deck-steal license');
+
+  // Same rule for taking the latest thrown card on your own turn.
+  const sp = ser9aStealPile(s, 0);
+  assert.equal(sp.ok, true);
+  assert.equal(sp.state.drawn, true);
+  assert.equal(throwCard(sp.state, 0, 't-0-2').ok, true);
+
+  // And for stealing from el carta on your own turn.
+  const sd = ser9aStealDeck(s, 0);
+  assert.equal(sd.state.drawn, true);
+  assert.equal(throwCard(sd.state, 0, 't-0-2').ok, true);
+
+  // Stealing the missing card into a 15-card closing hand offers Farcha.
+  const base = [
+    tcard(0, 4), tcard(0, 5), tcard(0, 6), tcard(0, 7),
+    tcard(1, 2), tcard(1, 3), tcard(1, 4), tcard(1, 5),
+    tcard(2, 5), tcard(2, 6), tcard(2, 7),
+    tcard(3, 8), tcard(3, 9),
+    tcard(1, 13),
+  ];
+  const fs = fakeState([base, [tcard(3, 10)], [], []], {
+    ser9a: true,
+    turn: 0,
+    drawn: false,
+    stock: [tcard(2, 8)],
+  });
+  const steal = ser9aStealNeighbor(fs, 0, 1, { rng: () => 0 });
+  assert.equal(steal.ok, true);
+  assert.equal(steal.state.drawn, true);
+  assert.ok(steal.state.farchaOption, 'the 15-card hand after the steal offers Farcha');
+  assert.equal(steal.state.farchaOption.seat, 0);
+  assert.equal(steal.state.farchaOption.closingCard.id, 't-1-13');
+  const lay = stageMeld(steal.state, 0, ['t-3-8']);
+  assert.equal(lay.ok, true);
+  assert.equal(lay.action, 'farcha');
+  const close = throwCard(lay.state, 0, 't-1-13');
+  assert.equal(close.closed, true);
+  assert.equal(close.state.winner, 0);
 });

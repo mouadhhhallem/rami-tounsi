@@ -342,6 +342,9 @@ function takeCheck(state, seat) {
   if (state.jareyFirst) return fail('jarey_throw_first', 'You are El Jarey: throw one card first (no draw).');
   if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
   if (state.drawn) return fail('already_drawn', 'You already drew this turn. Throw one card or lay melds.');
+  if (state.ser9a && state.hands[seat].length >= SER9A_HAND_MAX) {
+    return fail('hand_full', 'Your hand is full (16 cards). Lay melds or throw.');
+  }
   const card = state.pile[state.pile.length - 1];
   if (!card) return fail('no_discard', 'There is no thrown card to take.');
   // Deuxième: if the thrower still holds the twin of the card he threw, that
@@ -652,6 +655,16 @@ function neighbour(a, b) {
   return (a + 1) % SEATS === b || (a + SEATS - 1) % SEATS === b;
 }
 
+// Any steal made on the thief's own turn counts as that turn's draw, so the
+// thief may lay melds, throw, or close a Farcha from the stolen card. Without
+// this, taking from a neighbour on your turn left you stuck behind mustDraw.
+function applySer9aTurnSteal(s, seat) {
+  if (s.turn !== seat || s.jareyFirst || s.farchaLaid) return;
+  s.drawn = true;
+  const f = findFarcha(s.hands[seat], { allowExtra: true });
+  s.farchaOption = f ? { seat, ...f, viaTake: false, afterDraw: true } : null;
+}
+
 // Steal the top card of el carta at any time (hand 14 -> 15 or 15 -> 16).
 export function ser9aStealDeck(state, seat) {
   if (!state.ser9a) return fail('not_ser9a', 'Stealing is only allowed in Ser9a mode.');
@@ -664,12 +677,7 @@ export function ser9aStealDeck(state, seat) {
   if (!card) return fail('stock_empty', 'El carta is empty.');
   s.hands[seat].push(card);
   s.ser9aStole = seat;
-  // On your own turn the steal counts as that turn's draw and offers Farcha.
-  if (s.turn === seat && !s.jareyFirst && !s.farchaLaid) {
-    s.drawn = true;
-    const f = findFarcha(s.hands[seat], { allowExtra: true });
-    s.farchaOption = f ? { seat, ...f, viaTake: false, afterDraw: true } : null;
-  }
+  applySer9aTurnSteal(s, seat);
   return pass(s, { action: 'ser9a-steal-deck', card, seat, reshuffled });
 }
 
@@ -685,10 +693,12 @@ export function ser9aStealPile(state, seat) {
   s.pile.pop();
   s.hands[seat].push(card);
   s.deuxieme = false;
+  applySer9aTurnSteal(s, seat);
   return pass(s, { action: 'ser9a-steal-pile', card, seat });
 }
 
-// Take one card from the player on your right or left.
+// Take a random card from the player on your right or left. On your own turn
+// the steal counts as the turn's draw so you can throw or lay right away.
 export function ser9aStealNeighbor(state, thief, victim, { rng = Math.random } = {}) {
   if (!state.ser9a) return fail('not_ser9a', 'Stealing is only allowed in Ser9a mode.');
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
@@ -702,6 +712,7 @@ export function ser9aStealNeighbor(state, thief, victim, { rng = Math.random } =
   const idx = Math.min(hand.length - 1, Math.max(0, Math.floor(rng() * hand.length)));
   const [card] = s.hands[victim].splice(idx, 1);
   s.hands[thief].push(card);
+  applySer9aTurnSteal(s, thief);
   return pass(s, { action: 'ser9a-steal-neighbor', card, seat: thief, from: victim });
 }
 

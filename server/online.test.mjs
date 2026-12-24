@@ -44,7 +44,7 @@ class Client {
       w.timer = setTimeout(() => {
         const at = this.waiters.indexOf(w);
         if (at >= 0) this.waiters.splice(at, 1);
-        reject(new Error(`${this.label}: timeout waiting for ${label}; queued=${this.queue.map((m) => m.type + ':' + (m.event?.kind || '')).join(',')}`));
+        reject(new Error(`${this.label}: timeout waiting for ${label}; queued=${this.queue.map((m) => m.type + ':' + (m.event?.kind || m.code || '')).join(',')}`));
       }, timeout);
       this.waiters.push(w);
     });
@@ -322,13 +322,15 @@ function checkPrivacy(msg, humanCount) {
   const start = await a.waitFor((m) => m.type === 'state' && m.event?.kind === 'start', 6000, 'penalty start');
   assert.ok(Array.isArray(start.chat), 'start payload includes chat history array');
   a.action('frich', { vote: false });
-  await a.waitFor((m) => m.type === 'state' && m.state.phase === 'play', 5000, 'penalty play');
+  const playStart = await a.waitFor((m) => m.type === 'state' && m.state.phase === 'play', 5000, 'penalty play');
   // Bots may hold the turn first; wait until it is the human's turn.
-  let turnState = await a.waitFor(
-    (m) => m.type === 'state' && m.state.phase === 'play' && !m.state.over && !m.state.jokerPlan && m.state.turn === 0,
-    15000,
-    'human turn for centerPenalty'
-  );
+  let turnState = playStart.state.turn === 0 && !playStart.state.over && !playStart.state.jokerPlan
+    ? playStart
+    : await a.waitFor(
+        (m) => m.type === 'state' && m.state.phase === 'play' && !m.state.over && !m.state.jokerPlan && m.state.turn === 0,
+        15000,
+        'human turn for centerPenalty'
+      );
   const beforeHand = turnState.state.hands[0].map((c) => c.id).sort((x, y) => x - y);
   const beforeScore = turnState.state.scores[0];
   const beforeDrawn = turnState.state.drawn;
@@ -456,6 +458,403 @@ function checkPrivacy(msg, humanCount) {
 
   for (const x of [a, b2, spec, late]) x.close();
   console.log('PASS: chat broadcast, seat rotation, spectator sender, reconnect/join history');
+  await sleep(250);
+}
+// ---------- Ser9a online: settings propagation, private whispers, bot replies ----------
+{
+  const a = await new Client('Hoda').open();
+  a.send({ type: 'create', name: 'Hoda', goal: 1001, thinkSeconds: 20, man3a: 95, frichEveryRound: false, ser9a: true });
+  const lobbyA = await a.waitFor((m) => m.type === 'lobby', 5000, 'settings create lobby');
+  assert.equal(lobbyA.room.goal, 1001);
+  assert.equal(lobbyA.room.thinkSeconds, 20);
+  assert.equal(lobbyA.room.man3a, 95);
+  assert.equal(lobbyA.room.frichEveryRound, false);
+  assert.equal(lobbyA.room.ser9a, true);
+  const code = lobbyA.room.code;
+  const b = await joinRoom(code, 'Bilal');
+  const lobbyB = await b.waitFor((m) => m.type === 'lobby' && m.room.seat === 1, 5000, 'settings join lobby');
+  for (const k of ['goal', 'thinkSeconds', 'man3a', 'frichEveryRound', 'ser9a']) {
+    assert.equal(lobbyB.room[k], lobbyA.room[k], 'join sees room setting ' + k);
+  }
+
+  b.send({ type: 'setSettings', thinkSeconds: 30 });
+  const hostErr = await b.waitFor((m) => m.type === 'error' && m.code === 'not_host', 3000, 'guest cannot set settings');
+  assert.equal(hostErr.code, 'not_host');
+
+  const upA = a.waitFor((m) => m.type === 'lobby' && m.room.thinkSeconds === 30, 4000, 'settings update A');
+  const upB = b.waitFor((m) => m.type === 'lobby' && m.room.thinkSeconds === 30, 4000, 'settings update B');
+  a.send({ type: 'setGoal', goal: 601, thinkSeconds: 30, man3a: 88 });
+  const [ua, ub] = await Promise.all([upA, upB]);
+  assert.equal(ua.room.goal, 601);
+  assert.equal(ub.room.man3a, 88);
+  assert.equal(ub.room.ser9a, true, 'omitted settings stay as they were');
+  assert.equal(ub.room.frichEveryRound, false);
+
+  a.send({ type: 'start', goal: 601, thinkSeconds: 15, man3a: 88, frichEveryRound: false, ser9a: true });
+  const [sa, sb] = await Promise.all([
+    a.waitFor((m) => m.type === 'state' && m.event?.kind === 'start', 6000, 'settings start A'),
+    b.waitFor((m) => m.type === 'state' && m.event?.kind === 'start', 6000, 'settings start B'),
+  ]);
+  for (const st of [sa, sb]) {
+    checkPrivacy(st, 2);
+    assert.equal(st.state.phase, 'play', 'frichEveryRound false starts in play');
+    assert.equal(st.state.frich, false);
+    assert.equal(st.state.ser9a, true);
+    assert.equal(st.state.need, 88);
+    assert.equal(st.state.initialNeed, 88);
+    assert.equal(st.state.goal, 601);
+    assert.equal(st.state.timerTotal, 15);
+    const left = st.state.deadline - st.now;
+    assert.ok(left > 3000 && left <= 15500, `clock armed to 15s (left=${left})`);
+    assert.equal(st.room.thinkSeconds, 15);
+    assert.equal(st.room.man3a, 88);
+    assert.equal(st.room.frichEveryRound, false);
+    assert.equal(st.room.ser9a, true);
+  }
+
+  const spec = await joinRoom(code, 'Watcher');
+  const spec0 = await spec.waitFor((m) => m.type === 'spectator' && m.state, 5000, 'ser9a spec initial');
+  assert.equal(spec0.room.ser9a, true);
+  assert.equal(spec0.room.thinkSeconds, 15);
+  assert.equal(spec0.room.man3a, 88);
+  assert.equal(spec0.room.frichEveryRound, false);
+  assert.equal(spec0.state.hands.every((h) => h.length === 0), true, 'spectator sees no hands');
+
+  // Private whisper to the human neighbour: visible only to Hoda and Bilal.
+  a.send({ type: 'chat', text: 'do you have 7♥', to: 1 });
+  const [wA, wB] = await Promise.all([
+    a.waitFor((m) => m.type === 'chat' && m.private && m.text === 'do you have 7♥', 3000, 'whisper A'),
+    b.waitFor((m) => m.type === 'chat' && m.private && m.text === 'do you have 7♥', 3000, 'whisper B'),
+  ]);
+  assert.equal(wA.seat, 0);
+  assert.equal(wA.to, 1);
+  assert.equal(wA.name, 'You');
+  assert.equal(wB.seat, 3);
+  assert.equal(wB.to, 0);
+  assert.equal(wB.name, 'Hoda');
+  await sleep(120);
+  assert.equal(spec.queue.filter((m) => m.type === 'chat').length, 0, 'spectator never sees private whispers');
+  assert.equal(a.queue.filter((m) => m.type === 'chat' && m.private && m.seat === 3).length, 0, 'no bot chatter yet');
+
+  // Whisper to a bot neighbour: it answers honestly, then hands over a random card.
+  a.send({ type: 'chat', text: '7♥', to: 3 });
+  const botAns = await a.waitFor(
+    (m) => m.type === 'chat' && m.private && m.seat === 3 && /^(Yes, I have 7♥|No, I do not have 7♥)/.test(m.text),
+    3000,
+    'bot question answer'
+  );
+  assert.equal(botAns.to, 0);
+  assert.equal(botAns.name, 'Khalti Zohra');
+  a.send({ type: 'chat', text: 'give random', to: 3 });
+  const botGive = await a.waitFor(
+    (m) => m.type === 'chat' && m.private && m.seat === 3 && /^Here is /.test(m.text),
+    3000,
+    'bot give reply'
+  );
+  assert.equal(botGive.to, 0);
+  const hostGiveState = await a.waitFor(
+    (m) => m.type === 'state' && m.event?.kind === 'ser9a-give' && m.event?.seat === 3 && m.event?.to === 0,
+    4000,
+    'bot give state'
+  );
+  assert.ok(hostGiveState.event.card, 'recipient sees the given card');
+  assert.ok(hostGiveState.state.hands[0].some((c) => c.id === hostGiveState.event.card.id), 'card landed in hand');
+  assert.ok(hostGiveState.state.handCounts[0] >= 15);
+  // Private whispers show up only in the history of involved seats.
+  assert.ok(hostGiveState.chat.some((c) => c.private && c.text === 'do you have 7♥'), 'sender history has whisper');
+  assert.ok(hostGiveState.chat.some((c) => c.private && /^Here is /.test(c.text)), 'sender history has bot reply');
+  const bilalState = await b.waitFor(
+    (m) => m.type === 'state' && m.event?.kind === 'ser9a-give' && m.event?.to === 3,
+    4000,
+    'bilal sees give event without card'
+  );
+  assert.equal('card' in bilalState.event, false, 'uninvolved human does not see given card');
+  assert.ok(bilalState.chat.some((c) => c.private && c.text === 'do you have 7♥'), 'target history has whisper');
+  assert.equal(bilalState.chat.some((c) => c.private && /^Here is /.test(c.text)), false, 'bot whisper hidden from other seat');
+  const specGive = await spec.waitFor(
+    (m) => m.type === 'spectator' && m.event?.kind === 'ser9a-give',
+    4000,
+    'spectator give event'
+  );
+  assert.equal('card' in specGive.event, false);
+  assert.equal((specGive.chat || []).some((c) => c.private), false, 'spectator history hides whispers');
+
+  // Non-neighbour and spectator whispers are refused.
+  a.send({ type: 'chat', text: 'hi', to: 2 });
+  const notN = await a.waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, 'whisper not neighbour');
+  assert.equal(notN.code, 'not_neighbor');
+  spec.send({ type: 'chat', text: 'hi', to: 1 });
+  const spErr = await spec.waitFor((m) => m.type === 'error' && m.code === 'spectator', 3000, 'spec whisper');
+  assert.equal(spErr.code, 'spectator');
+
+  for (const x of [a, b, spec]) x.close();
+  console.log('PASS: online settings & clocks, private neighbour whispers, bot replies/gives');
+  await sleep(250);
+}
+
+// ---------- Ser9a online: 4 humans, steal deck/pile/neighbour, give, throw after steal, Deuxième ----------
+{
+  const opts = { goal: 601, thinkSeconds: 120, man3a: 71, frichEveryRound: false, ser9a: true };
+  const host = await new Client('H0').open();
+  host.send({ type: 'create', name: 'H0', ...opts });
+  const lob0 = await host.waitFor((m) => m.type === 'lobby', 5000, '4h ser9a create');
+  const code = lob0.room.code;
+  const clients = [host];
+  for (const nm of ['H1', 'H2', 'H3']) {
+    const c = await joinRoom(code, nm);
+    const lob = await c.waitFor((m) => m.type === 'lobby' && m.room.seat === clients.length, 5000, '4h ser9a join ' + nm);
+    assert.equal(lob.room.ser9a, true);
+    clients.push(c);
+  }
+  host.send({ type: 'start', ...opts });
+  const startStates = await Promise.all(
+    clients.map((c) => c.waitFor((m) => m.type === 'state' && m.event?.kind === 'start', 6000, '4h ser9a start'))
+  );
+  let cur = startStates.slice();
+  for (const st of startStates) {
+    checkPrivacy(st, 4);
+    assert.equal(st.state.phase, 'play');
+    assert.equal(st.state.frich, false);
+    assert.equal(st.state.ser9a, true);
+    assert.equal(st.state.need, 71);
+    assert.equal(st.state.timerTotal, 120);
+    assert.equal(st.room.ser9a, true);
+  }
+  const J = startStates.findIndex((st) => st.state.dealer === 0);
+  assert.ok(J >= 0, 'dealer found');
+  assert.equal(startStates[J].state.turn, 0);
+  assert.equal(startStates[J].state.hands[0].length, 15);
+  for (let i = 0; i < 4; i++) if (i !== J) assert.equal(startStates[i].state.hands[0].length, 14);
+  const loc = (viewer, actual) => (actual - viewer + 4) % 4;
+  const allStates = async (kind) => {
+    const msgs = await Promise.all(
+      clients.map((c, i) => c.waitFor((m) => m.type === 'state' && m.event?.kind === kind, 5000, `4h ${kind} seat${i}`))
+    );
+    for (let i = 0; i < 4; i++) cur[i] = msgs[i];
+    return msgs;
+  };
+
+  const spec = await joinRoom(code, 'Watch');
+  const spec0 = await spec.waitFor((m) => m.type === 'spectator' && m.state, 5000, '4h spec');
+  assert.equal(spec0.state.hands.every((h) => h.length === 0), true);
+  assert.equal(spec0.room.ser9a, true);
+  assert.equal(spec0.room.thinkSeconds, 120);
+  assert.equal(spec0.room.frichEveryRound, false);
+
+  // Private whisper between actual seats 0 and 1 (neighbours); nobody else sees it.
+  clients[0].send({ type: 'chat', text: 'do you have A♥', to: 1 });
+  const [w0, w1] = await Promise.all([
+    clients[0].waitFor((m) => m.type === 'chat' && m.private && m.text === 'do you have A♥', 3000, '4h whisper sender'),
+    clients[1].waitFor((m) => m.type === 'chat' && m.private && m.text === 'do you have A♥', 3000, '4h whisper target'),
+  ]);
+  assert.equal(w0.seat, 0);
+  assert.equal(w0.to, 1);
+  assert.equal(w0.name, 'You');
+  assert.equal(w1.seat, 3);
+  assert.equal(w1.to, 0);
+  assert.equal(w1.name, 'H0');
+  await sleep(120);
+  for (const i of [2, 3]) {
+    assert.equal(clients[i].queue.filter((m) => m.type === 'chat' && m.private).length, 0, 'other seats do not receive whisper');
+  }
+  assert.equal(spec.queue.filter((m) => m.type === 'chat').length, 0, 'spectator does not receive whisper');
+  clients[0].send({ type: 'chat', text: 'hi', to: 2 });
+  const nn = await clients[0].waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, '4h whisper opposite');
+  assert.equal(nn.code, 'not_neighbor');
+  spec.send({ type: 'chat', text: 'hi', to: 1 });
+  const spErr = await spec.waitFor((m) => m.type === 'error' && m.code === 'spectator', 3000, '4h spec whisper');
+  assert.equal(spErr.code, 'spectator');
+
+  // El Jarey throws first (normal jarey-first throw, no draw).
+  const jNormal = startStates[J].state.hands[0].find((c) => !c.j);
+  clients[J].action('throw', { cardId: jNormal.id });
+  let msgs = await allStates('throw');
+  for (let i = 0; i < 4; i++) {
+    assert.equal(msgs[i].event.seat, loc(i, J));
+    assert.equal(msgs[i].event.card.id, jNormal.id);
+    assert.equal(msgs[i].state.pile.at(-1).id, jNormal.id);
+    assert.equal(msgs[i].state.turn, loc(i, (J + 1) % 4));
+    // The whisper only appears in the history of the two seats involved.
+    const priv = msgs[i].chat.filter((c) => c.private);
+    if (i === 0) {
+      assert.equal(priv.length, 1);
+      assert.equal(priv[0].text, 'do you have A♥');
+      assert.equal(priv[0].seat, 0);
+      assert.equal(priv[0].to, 1);
+    } else if (i === 1) {
+      assert.equal(priv.length, 1);
+      assert.equal(priv[0].seat, 3);
+      assert.equal(priv[0].to, 0);
+    } else {
+      assert.equal(priv.length, 0, 'uninvolved history has no whisper');
+    }
+  }
+  assert.equal(msgs[J].state.hands[0].length, 14);
+
+  // Off-turn deck steals: hand 14 -> 15 -> 16; a 16-card hand is refused.
+  const S2 = (J + 2) % 4;
+  const beforeS2Hand = cur[S2].state.hands[0].length;
+  const deadlineBefore = cur[S2].state.deadline;
+  clients[S2].action('ser9a-steal-deck');
+  msgs = await allStates('ser9a-deck');
+  for (let i = 0; i < 4; i++) {
+    const ev = msgs[i].event;
+    assert.equal(ev.seat, loc(i, S2));
+    if (i === S2) {
+      assert.ok(ev.card, 'thief sees the stolen card');
+      assert.equal(msgs[i].state.hands[0].length, beforeS2Hand + 1);
+      assert.ok(msgs[i].state.hands[0].some((c) => c.id === ev.card.id));
+      assert.equal(msgs[i].state.ser9aStole, 0);
+    } else {
+      assert.equal('card' in ev, false, 'deck steal hides card from other seats');
+      assert.equal(msgs[i].state.handCounts[loc(i, S2)], beforeS2Hand + 1);
+    }
+    assert.equal(msgs[i].state.turn, loc(i, (J + 1) % 4), 'steal keeps the turn');
+    assert.equal(msgs[i].state.deadline, deadlineBefore, 'steal keeps the turn clock');
+  }
+  clients[S2].action('ser9a-steal-deck');
+  msgs = await allStates('ser9a-deck');
+  assert.equal(msgs[S2].state.hands[0].length, 16, '15 becomes 16');
+  clients[S2].action('ser9a-steal-deck');
+  const fullErr = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'hand_full', 3000, 'deck steal full hand');
+  assert.equal(fullErr.code, 'hand_full');
+
+  // Out-of-turn throw license from the el-carta steal, used once.
+  const s2Throw = cur[S2].state.hands[0].find((c) => !c.j);
+  clients[S2].action('ser9a-throw', { cardId: s2Throw.id });
+  msgs = await allStates('ser9a-throw');
+  for (let i = 0; i < 4; i++) {
+    const ev = msgs[i].event;
+    assert.equal(ev.seat, loc(i, S2));
+    assert.equal(ev.card.id, s2Throw.id);
+    assert.equal(ev.outOfTurn, true);
+    assert.equal(ev.closed, false);
+    assert.equal(msgs[i].state.pile.at(-1).id, s2Throw.id);
+    assert.equal(msgs[i].state.turn, loc(i, (J + 1) % 4), 'out-of-turn throw keeps the turn');
+    assert.equal(msgs[i].state.ser9aStole, null);
+  }
+  assert.equal(msgs[S2].state.hands[0].length, 15);
+  clients[S2].action('ser9a-throw', { cardId: cur[S2].state.hands[0].find((c) => !c.j).id });
+  const noLicense = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'ser9a_throw', 3000, 'throw needs license');
+  assert.equal(noLicense.code, 'ser9a_throw');
+
+  // Any seat can take the latest thrown card, even off turn; no throw license.
+  const K = (J + 3) % 4;
+  const pileTop = cur[K].state.pile.at(-1);
+  const pileLenBefore = cur[K].state.pile.length;
+  const kBefore = cur[K].state.hands[0].length;
+  clients[K].action('ser9a-steal-pile');
+  msgs = await allStates('ser9a-pile');
+  for (let i = 0; i < 4; i++) {
+    const ev = msgs[i].event;
+    assert.equal(ev.seat, loc(i, K));
+    if (i === K) {
+      assert.equal(ev.card.id, pileTop.id, 'pile thief sees the card');
+      assert.equal(msgs[i].state.hands[0].length, kBefore + 1);
+      assert.equal(msgs[i].state.ser9aStole, null);
+    } else {
+      assert.equal('card' in ev, false);
+      assert.equal(msgs[i].state.handCounts[loc(i, K)], kBefore + 1);
+    }
+    assert.equal(msgs[i].state.pile.length, pileLenBefore - 1);
+  }
+  assert.equal(msgs[K].state.pile.some((c) => c.id === pileTop.id), false, 'top pile card removed');
+  clients[K].action('ser9a-throw', { cardId: cur[K].state.hands[0].find((c) => !c.j).id });
+  const pileNoLicense = await clients[K].waitFor((m) => m.type === 'error' && m.code === 'ser9a_throw', 3000, 'pile steal gives no license');
+  assert.equal(pileNoLicense.code, 'ser9a_throw');
+
+  // Neighbour steal (random card, 15->16 hand growth); actor and victim see the card.
+  const T = (J + 1) % 4;
+  const tBefore = cur[T].state.hands[0].length;
+  const jBefore = cur[J].state.hands[0].length;
+  clients[T].action('ser9a-steal-neighbor', { from: loc(T, J) });
+  msgs = await allStates('ser9a-neighbor');
+  for (let i = 0; i < 4; i++) {
+    const ev = msgs[i].event;
+    assert.equal(ev.seat, loc(i, T));
+    assert.equal(ev.from, loc(i, J));
+    if (i === T || i === J) assert.ok(ev.card, 'actor and victim see the stolen card');
+    else assert.equal('card' in ev, false, 'other seats do not see the stolen card');
+    assert.equal(msgs[i].state.handCounts[loc(i, T)], tBefore + 1);
+    assert.equal(msgs[i].state.handCounts[loc(i, J)], jBefore - 1);
+  }
+  assert.ok(msgs[T].state.msg.startsWith('You took '), msgs[T].state.msg);
+  assert.ok(msgs[J].state.msg.includes('from your hand'), msgs[J].state.msg);
+  assert.equal(msgs[T].state.drawn, true, 'own-turn neighbour steal counts as the draw');
+  assert.equal(msgs[T].state.ser9aStole, null, 'neighbour steal is not a deck-steal license');
+  // The reported bug: after stealing from your neighbour on your turn you can throw.
+  const tThrow = cur[T].state.hands[0].find((c) => !c.j);
+  clients[T].action('throw', { cardId: tThrow.id });
+  msgs = await allStates('throw');
+  assert.equal(msgs[T].state.turn, loc(T, (T + 1) % 4));
+  assert.equal(msgs[T].state.pile.at(-1).id, tThrow.id);
+  assert.equal(msgs[T].state.hands[0].length, tBefore, '14 -> 15 steal -> 14 throw');
+  assert.equal(msgs[T].state.scores[0], 0, 'no centre +50 on a normal throw');
+
+  // Giving a card to a neighbour (actor and recipient see it); full hands refuse more.
+  const U = S2;
+  const giveCard = cur[U].state.hands[0].find((c) => !c.j);
+  const uBefore = cur[U].state.hands[0].length;
+  const kBeforeGive = cur[K].state.hands[0].length;
+  clients[U].action('ser9a-give', { to: loc(U, K), cardId: giveCard.id });
+  msgs = await allStates('ser9a-give');
+  for (let i = 0; i < 4; i++) {
+    const ev = msgs[i].event;
+    assert.equal(ev.seat, loc(i, U));
+    assert.equal(ev.to, loc(i, K));
+    if (i === U || i === K) assert.equal(ev.card.id, giveCard.id);
+    else assert.equal('card' in ev, false);
+    assert.equal(msgs[i].state.handCounts[loc(i, U)], uBefore - 1);
+    assert.equal(msgs[i].state.handCounts[loc(i, K)], kBeforeGive + 1);
+  }
+  assert.equal(msgs[K].state.hands[0].length, 16);
+  assert.ok(msgs[K].state.hands[0].some((c) => c.id === giveCard.id));
+  clients[K].action('ser9a-steal-pile');
+  const kFull = await clients[K].waitFor((m) => m.type === 'error' && m.code === 'hand_full', 3000, 'full hand steal');
+  assert.equal(kFull.code, 'hand_full');
+  clients[U].action('ser9a-give', { to: 2, cardId: msgs[U].state.hands[0].find((c) => !c.j).id });
+  const giveNotN = await clients[U].waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, 'give opposite');
+  assert.equal(giveNotN.code, 'not_neighbor');
+
+  // Deuxième: throwing a card while holding its twin announces it to everyone.
+  const findTwin = (seat) => {
+    const hand = cur[seat].state.hands[0].filter((c) => !c.j);
+    for (let x = 0; x < hand.length; x++) {
+      for (let y = x + 1; y < hand.length; y++) {
+        if (hand[x].s === hand[y].s && hand[x].r === hand[y].r) return hand[x];
+      }
+    }
+    return null;
+  };
+  const H = [J, T, U].find((seat) => cur[seat].state.hands[0].length < 16 && findTwin(seat));
+  assert.ok(H != null, 'some human holds a twin');
+  const twin = findTwin(H);
+  clients[H].action('ser9a-steal-deck');
+  msgs = await allStates('ser9a-deck');
+  assert.ok(cur[H].state.hands[0].length <= 16);
+  clients[H].action('ser9a-throw', { cardId: twin.id });
+  const deuxMsgs = await Promise.all(
+    clients.map((c, i) => c.waitFor((m) => m.type === 'state' && m.event?.kind === 'ser9a-throw' && m.event?.card?.id === twin.id, 5000, 'deux throw ' + i))
+  );
+  for (let i = 0; i < 4; i++) {
+    assert.equal(deuxMsgs[i].event.deuxieme, true, 'Deuxième announced');
+    assert.equal(deuxMsgs[i].state.deuxieme, true, 'thrown card locked');
+    assert.equal(deuxMsgs[i].state.pile.at(-1).id, twin.id);
+  }
+
+  // Spectators never saw a hand or a private steal/give card.
+  const specMsgs = spec.queue.filter((m) => m.type === 'spectator' && m.state);
+  assert.ok(specMsgs.length >= 4);
+  for (const m of specMsgs) {
+    assert.equal(m.state.hands.every((h) => h.length === 0), true, 'spectator hands stay hidden');
+    if (m.event && ['ser9a-deck', 'ser9a-pile', 'ser9a-neighbor', 'ser9a-give'].includes(m.event.kind)) {
+      assert.equal('card' in m.event, false, 'spectator hides ' + m.event.kind + ' card');
+    }
+  }
+  assert.equal(specMsgs.some((m) => (m.chat || []).some((c) => c.private)), false, 'spectator history hides whispers');
+
+  for (const c of [...clients, spec]) c.close();
+  console.log('PASS: 4-human online Ser9a steals, neighbour steal + throw, give, out-of-turn license, Deuxième');
   await sleep(250);
 }
 console.log('ALL ONLINE WS TESTS PASSED');

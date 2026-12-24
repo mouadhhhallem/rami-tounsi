@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 // Rooms, per-player state rotation, private-hand sanitising and WS payloads.
 
 use crate::rules::*;
@@ -26,6 +27,10 @@ pub struct Room {
     pub code: String,
     pub host_token: String,
     pub goal: u32,
+    pub think_seconds: u32,
+    pub initial_need: i32,
+    pub frich_every_round: bool,
+    pub ser9a: bool,
     pub started: bool,
     pub seats: [Option<Player>; 4],
     pub spectators: Vec<Spectator>,
@@ -34,9 +39,20 @@ pub struct Room {
     pub epoch: u64,
     pub last_event: Option<Value>,
     pub chat: Vec<Value>,
+    pub whispers: Vec<Value>,
     pub created_at: u64,
     pub last_active: u64,
 }
+
+pub const DEFAULT_THINK_SECONDS: u32 = 45;
+pub const MIN_THINK_SECONDS: u32 = 10;
+pub const MAX_THINK_SECONDS: u32 = 120;
+pub const MIN_OPENING_MAN3A: i32 = 30;
+pub const MAX_OPENING_MAN3A: i32 = 150;
+// Spectators are rendered as if viewed from a virtual seat outside the four
+// players: local rotation leaves actual seat numbers untouched and every
+// private card is hidden.
+pub const SPECTATOR_VIEWER: usize = 4;
 
 impl Room {
     pub fn new(code: String, token: String, name: String, tx: Tx, conn_id: u64) -> Self {
@@ -52,6 +68,10 @@ impl Room {
             code,
             host_token: token,
             goal: TARGETS[0],
+            think_seconds: DEFAULT_THINK_SECONDS,
+            initial_need: INITIAL_MAN3A,
+            frich_every_round: true,
+            ser9a: false,
             started: false,
             seats: [Some(host), None, None, None],
             spectators: Vec::new(),
@@ -60,6 +80,7 @@ impl Room {
             epoch: 0,
             last_event: None,
             chat: Vec::new(),
+            whispers: Vec::new(),
             created_at: now_ms(),
             last_active: now_ms(),
         }
@@ -167,7 +188,10 @@ fn rotate_state(g: &GameState, viewer: usize, _room: &Room, msg: &str) -> Value 
     s.opened = std::array::from_fn(|l| g.opened[(viewer + l) % 4]);
     let hand_counts: [usize; 4] =
         std::array::from_fn(|l| g.hands[(viewer + l) % 4].len());
-    s.hands = std::array::from_fn(|l| if l == 0 { g.hands[viewer].clone() } else { Vec::new() });
+    s.hands = std::array::from_fn(|l| {
+        if viewer < 4 && l == 0 { g.hands[viewer].clone() } else { Vec::new() }
+    });
+    s.ser9a_stole = g.ser9a_stole.map(loc);
     let stock_count = g.stock.len();
     s.stock = Vec::new();
     for m in s.melds.iter_mut() {
@@ -203,7 +227,8 @@ fn rotate_state(g: &GameState, viewer: usize, _room: &Room, msg: &str) -> Value 
 // messages show as "You", seats are local offsets); `None` is a spectator
 // (actual seats and real names).
 pub fn chat_history(room: &Room, viewer: Option<usize>) -> Vec<Value> {
-    room.chat
+    let mut out: Vec<Value> = room
+        .chat
         .iter()
         .map(|entry| {
             let actual = entry.get("seat").and_then(|v| v.as_u64()).map(|s| s as usize);
@@ -221,19 +246,62 @@ pub fn chat_history(room: &Room, viewer: Option<usize>) -> Vec<Value> {
                 (None, None) => json!({"seat": -1, "name": name, "text": text, "ts": ts}),
             }
         })
-        .collect()
+        .collect();
+    // Private neighbour whispers are only visible to the two seats involved.
+    if let Some(v) = viewer {
+        if v < 4 {
+            for entry in &room.whispers {
+                let from = entry.get("from").and_then(|x| x.as_u64()).map(|x| x as usize);
+                let to = entry.get("to").and_then(|x| x.as_u64()).map(|x| x as usize);
+                let (Some(a), Some(b)) = (from, to) else { continue };
+                if a != v && b != v {
+                    continue;
+                }
+                let name = entry.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                let text = entry.get("text").cloned().unwrap_or_else(|| json!(""));
+                let ts = entry.get("ts").cloned().unwrap_or(Value::Null);
+                let local_from = local_seat(v, a);
+                let local_to = local_seat(v, b);
+                let shown = if a == v { "You" } else { name };
+                out.push(json!({
+                    "seat": local_from,
+                    "to": local_to,
+                    "name": shown,
+                    "text": text,
+                    "ts": ts,
+                    "private": true,
+                }));
+            }
+        }
+    }
+    out.sort_by(|x, y| {
+        let tx = x.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
+        let ty = y.get("ts").and_then(|v| v.as_u64()).unwrap_or(0);
+        tx.cmp(&ty)
+    });
+    out
 }
 
 fn rotate_event(event: &Value, viewer: usize) -> Value {
     let mut ev = event.clone();
     if let Some(obj) = ev.as_object_mut() {
-        for key in ["seat", "owner", "winner"] {
+        for key in ["seat", "owner", "winner", "from", "to"] {
             if let Some(n) = obj.get(key).and_then(|v| v.as_u64()) {
                 obj.insert(key.to_string(), json!(local_seat(viewer, n as usize)));
             }
         }
     }
     ev
+}
+
+fn room_settings_json(room: &Room) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("goal".to_string(), json!(room.goal));
+    m.insert("thinkSeconds".to_string(), json!(room.think_seconds));
+    m.insert("man3a".to_string(), json!(room.initial_need));
+    m.insert("frichEveryRound".to_string(), json!(room.frich_every_round));
+    m.insert("ser9a".to_string(), json!(room.ser9a));
+    m
 }
 
 pub fn lobby_payload(room: &Room, viewer: usize) -> Value {
@@ -249,24 +317,41 @@ pub fn lobby_payload(room: &Room, viewer: usize) -> Value {
             None => Value::Null,
         })
         .collect();
-    let token = room.seats[viewer]
-        .as_ref()
+    let token = room
+        .seats
+        .get(viewer)
+        .and_then(|s| s.as_ref())
         .filter(|p| !p.is_bot)
         .map(|p| p.token.clone())
         .unwrap_or_default();
+    let mut room_obj = serde_json::Map::new();
+    room_obj.insert("code".to_string(), json!(room.code));
+    room_obj.insert("seat".to_string(), json!(viewer));
+    room_obj.insert("token".to_string(), json!(token));
+    room_obj.insert("host".to_string(), json!(token == room.host_token));
+    for (k, v) in room_settings_json(room) {
+        room_obj.insert(k, v);
+    }
+    room_obj.insert("started".to_string(), json!(room.started));
+    room_obj.insert("seats".to_string(), json!(seats));
     json!({
         "type": "lobby",
-        "room": {
-            "code": room.code,
-            "seat": viewer,
-            "token": token,
-            "host": token == room.host_token,
-            "goal": room.goal,
-            "started": room.started,
-            "seats": seats,
-        },
+        "room": Value::Object(room_obj),
         "chat": chat_history(room, Some(viewer)),
     })
+}
+
+// True when the event carries a card that this viewer must not see.
+fn event_hides_card(e: &Value, viewer: usize) -> bool {
+    let kind = e.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let seat_of = |key: &str| e.get(key).and_then(|v| v.as_u64()).map(|n| n as usize);
+    let actor = seat_of("seat");
+    match kind {
+        "draw" | "ser9a-deck" | "ser9a-pile" => actor != Some(viewer),
+        "ser9a-neighbor" => actor != Some(viewer) && seat_of("from") != Some(viewer),
+        "ser9a-give" => actor != Some(viewer) && seat_of("to") != Some(viewer),
+        _ => false,
+    }
 }
 
 pub fn state_payload(room: &Room, viewer: usize, msg: &str) -> Value {
@@ -274,11 +359,17 @@ pub fn state_payload(room: &Room, viewer: usize, msg: &str) -> Value {
         Some(g) => g,
         None => return json!({}),
     };
-    let token = room.seats[viewer]
-        .as_ref()
-        .filter(|p| !p.is_bot)
-        .map(|p| p.token.clone())
-        .unwrap_or_default();
+    let spectator = viewer >= 4;
+    let token = if spectator {
+        String::new()
+    } else {
+        room.seats
+            .get(viewer)
+            .and_then(|s| s.as_ref())
+            .filter(|p| !p.is_bot)
+            .map(|p| p.token.clone())
+            .unwrap_or_default()
+    };
     let seats: Vec<Value> = (0..4)
         .map(|i| match &room.seats[i] {
             Some(p) => json!({
@@ -293,33 +384,41 @@ pub fn state_payload(room: &Room, viewer: usize, msg: &str) -> Value {
         .collect();
     let event = room.last_event.as_ref().map(|e| {
         let mut ev = rotate_event(e, viewer);
-        // A drawn card is private: only the drawer's own client may see which
-        // card came from el carta. Rivals just see that a card was drawn.
-        let kind = e.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        let actor = e.get("seat").and_then(|v| v.as_u64()).unwrap_or(u64::MAX) as usize;
-        if kind == "draw" && actor != viewer {
+        // Private cards (draws and Ser9a steals/gives) are only shown to the
+        // seats involved; rivals just see that a card moved.
+        if event_hides_card(e, viewer) {
             if let Some(obj) = ev.as_object_mut() {
                 obj.remove("card");
             }
         }
         ev
     });
+    let mut room_obj = serde_json::Map::new();
+    room_obj.insert("code".to_string(), json!(room.code));
+    room_obj.insert("seat".to_string(), json!(viewer));
+    room_obj.insert("token".to_string(), json!(token));
+    room_obj.insert("host".to_string(), json!(token == room.host_token));
+    for (k, v) in room_settings_json(room) {
+        room_obj.insert(k, v);
+    }
+    room_obj.insert("started".to_string(), json!(true));
+    room_obj.insert("seats".to_string(), json!(seats));
     json!({
         "type": "state",
-        "room": {
-            "code": room.code,
-            "seat": viewer,
-            "token": token,
-            "host": token == room.host_token,
-            "goal": room.goal,
-            "started": true,
-            "seats": seats,
+        "room": Value::Object(room_obj),
+        "names": if spectator {
+            json!((0..4).map(|i| seat_label(room, i)).collect::<Vec<_>>())
+        } else {
+            json!(viewer_names(room, viewer))
         },
-        "names": viewer_names(room, viewer),
         "state": rotate_state(g, viewer, room, msg),
         "event": event,
         "now": now_ms(),
-        "chat": chat_history(room, Some(viewer)),
+        "chat": if spectator {
+            json!(chat_history(room, None))
+        } else {
+            json!(chat_history(room, Some(viewer)))
+        },
     })
 }
 
@@ -384,21 +483,23 @@ fn seat_rows(room: &Room, viewer: Option<usize>) -> Vec<Value> {
 // Spectator view: table and thrown pile are public, every hand stays hidden.
 pub fn spectate_payload(room: &Room) -> Value {
     let Some(g) = &room.game else {
+        let mut room_obj = serde_json::Map::new();
+        room_obj.insert("code".to_string(), json!(room.code));
+        room_obj.insert("seat".to_string(), json!(-1));
+        room_obj.insert("host".to_string(), json!(false));
+        for (k, v) in room_settings_json(room) {
+            room_obj.insert(k, v);
+        }
+        room_obj.insert("started".to_string(), json!(false));
+        room_obj.insert("seats".to_string(), json!(seat_rows(room, None)));
         return json!({
             "type": "spectator",
-            "room": {
-                "code": room.code,
-                "seat": -1,
-                "host": false,
-                "goal": room.goal,
-                "started": false,
-                "seats": seat_rows(room, None),
-            },
+            "room": Value::Object(room_obj),
             "chat": chat_history(room, None),
         });
     };
     let msg = msg_for(room, usize::MAX, g, room.last_event.as_ref());
-    let mut base = state_payload(room, 0, &msg);
+    let mut base = state_payload(room, SPECTATOR_VIEWER, &msg);
     if let Some(obj) = base.as_object_mut() {
         obj.insert("type".to_string(), json!("spectator"));
         obj.insert("chat".to_string(), json!(chat_history(room, None)));
@@ -610,6 +711,59 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
                 format!("{who} closed with {card} — Farcha!")
             } else if took {
                 format!("{who} took the thrown card and threw {card}.{deux}")
+            } else {
+                format!("{who} threw {card}.{deux}")
+            }
+        }
+        "ser9a-deck" => {
+            if actor == viewer {
+                let card = card_of(e);
+                let n = g.hands.get(actor).map(|h| h.len()).unwrap_or(0);
+                format!("You stole {card} from el carta. Your hand: {n} cards. You may throw any time now.")
+            } else {
+                format!("{who} stole a card from el carta.")
+            }
+        }
+        "ser9a-pile" => {
+            if actor == viewer {
+                let card = card_of(e);
+                let n = g.hands.get(actor).map(|h| h.len()).unwrap_or(0);
+                format!("You stole {card} from the thrown pile. Your hand: {n} cards.")
+            } else {
+                format!("{who} stole the top thrown card.")
+            }
+        }
+        "ser9a-neighbor" => {
+            let victim = e.get("from").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let victim_name = seat_label(room, victim);
+            if actor == viewer {
+                let card = card_of(e);
+                format!("You took {card} from {victim_name}.")
+            } else if victim == viewer {
+                let card = card_of(e);
+                format!("{who} took {card} from your hand.")
+            } else {
+                format!("{who} took a card from {victim_name}.")
+            }
+        }
+        "ser9a-give" => {
+            let to = e.get("to").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let to_name = seat_label(room, to);
+            if actor == viewer {
+                let card = card_of(e);
+                format!("You gave {card} to {to_name}.")
+            } else if to == viewer {
+                let card = card_of(e);
+                format!("{who} gave you {card}.")
+            } else {
+                format!("{who} passed a card to {to_name}.")
+            }
+        }
+        "ser9a-throw" => {
+            let card = card_of(e);
+            let closed = e.get("closed").and_then(|v| v.as_bool()).unwrap_or(false);
+            if closed {
+                format!("{who} closed with {card} — Farcha!")
             } else {
                 format!("{who} threw {card}.{deux}")
             }

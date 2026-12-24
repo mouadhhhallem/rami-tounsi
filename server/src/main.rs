@@ -1,4 +1,4 @@
-﻿// Dar Rami online server: Rust + Axum WebSocket rooms, authoritative game state,
+// Dar Rami online server: Rust + Axum WebSocket rooms, authoritative game state,
 // server-side turn clocks, house bots for empty seats, and static file serving.
 
 mod room;
@@ -22,7 +22,8 @@ use std::time::Duration;
 use tokio::sync::{mpsc, Mutex};
 use tower_http::services::ServeDir;
 
-const TURN_MS: u64 = 45_000;
+const FRICH_SECONDS: u64 = 45;
+const GIFT_TIMEOUT_MS: u64 = 45_000;
 
 struct AppState {
     rooms: Mutex<HashMap<String, Room>>,
@@ -77,17 +78,56 @@ fn commit_state(room: &mut Room, bump: bool) -> Commit {
     }
 }
 
+#[allow(dead_code)]
 fn commit_lobby(room: &mut Room) -> Commit {
     Commit { outbox: lobby_outbox(room), epoch: room.epoch, sched: None }
 }
 
-fn arm_clock(g: &mut GameState) {
-    g.timer_total = 45;
+fn arm_clock_secs(g: &mut GameState, think_seconds: u32) {
+    let secs = if g.phase == "frich" {
+        FRICH_SECONDS
+    } else {
+        think_seconds.max(1) as u64
+    };
+    g.timer_total = secs as u32;
     if g.phase == "frich" || (g.phase == "play" && !g.over) {
-        g.deadline = now_ms() + TURN_MS;
+        g.deadline = now_ms() + secs * 1000;
     } else {
         g.deadline = 0;
     }
+}
+
+fn arm_clock(g: &mut GameState, room: &Room) {
+    arm_clock_secs(g, room.think_seconds);
+}
+
+// Any house bot with a legal Ser9a steal or out-of-turn throw left?
+fn bot_ser9a_possible(room: &Room, g: &GameState) -> bool {
+    if !g.ser9a || g.phase != "play" || g.over || g.joker_plan.is_some() {
+        return false;
+    }
+    for seat in 0..4 {
+        if !room.is_bot_seat(seat) {
+            continue;
+        }
+        if g.ser9a_stole == Some(seat)
+            && g.turn != seat
+            && g.hands[seat].iter().any(|c| !c.is_joker())
+        {
+            return true;
+        }
+        if g.hands[seat].len() < SER9A_HAND_MAX {
+            if !g.stock.is_empty() || !g.pile.is_empty() {
+                return true;
+            }
+            let l = (seat + 3) % 4;
+            let r = (seat + 1) % 4;
+            if !g.hands[l].is_empty() || !g.hands[r].is_empty() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn next_schedule(room: &Room) -> Option<(Duration, SchedKind)> {
@@ -100,7 +140,7 @@ fn next_schedule(room: &Room) -> Option<(Duration, SchedKind)> {
         return Some((Duration::from_millis(left.max(1)), SchedKind::FrichTimeout));
     }
     if g.joker_plan.is_some() {
-        return Some((Duration::from_secs(45), SchedKind::GiftTimeout));
+        return Some((Duration::from_millis(GIFT_TIMEOUT_MS), SchedKind::GiftTimeout));
     }
     if g.phase == "play" && !g.over {
         if room.is_bot_seat(g.turn) {
@@ -108,6 +148,9 @@ fn next_schedule(room: &Room) -> Option<(Duration, SchedKind)> {
             return Some((Duration::from_millis(ms), SchedKind::Bot));
         }
         let left = g.deadline.saturating_sub(now_ms());
+        if g.ser9a && bot_ser9a_possible(room, g) && left > 2600 {
+            return Some((Duration::from_millis(2200), SchedKind::Bot));
+        }
         return Some((Duration::from_millis(left.max(1)), SchedKind::TurnTimeout));
     }
     None
@@ -156,11 +199,117 @@ fn resolve_frich_room(room: &mut Room, rng: &mut impl Rng) -> Result<(), EngineE
             next = done;
         }
     }
-    arm_clock(&mut next);
+    arm_clock(&mut next, room);
     room.game = Some(next);
     room.frich_votes = [None; 4];
     room.last_event = Some(json!({"kind":"frich","cancelled":out.cancelled}));
     Ok(())
+}
+
+// One Ser9a action by a house bot: steal from el carta, the thrown pile or a
+// neighbour, or use an el-carta steal license to throw out of turn.
+fn bot_ser9a_action(room: &mut Room, rng: &mut impl Rng) -> Option<Value> {
+    let g = room.game.clone()?;
+    if !g.ser9a || g.phase != "play" || g.over || g.joker_plan.is_some() {
+        return None;
+    }
+
+    // Out-of-turn throw license for a bot that stole from el carta.
+    let mut throw_candidates: Vec<(usize, Vec<u32>)> = Vec::new();
+    for seat in 0..4 {
+        if room.is_bot_seat(seat) && g.turn != seat && g.ser9a_stole == Some(seat) {
+            let normals: Vec<u32> = g.hands[seat]
+                .iter()
+                .filter(|c| !c.is_joker())
+                .map(|c| c.id)
+                .collect();
+            if !normals.is_empty() {
+                throw_candidates.push((seat, normals));
+            }
+        }
+    }
+    if !throw_candidates.is_empty() && rng.gen::<f64>() < 0.3 {
+        let (seat, normals) = throw_candidates[rng.gen_range(0..throw_candidates.len())].clone();
+        let card_id = normals[rng.gen_range(0..normals.len())];
+        if let Ok(out) = ser9a_throw(&g, seat, card_id) {
+            room.game = Some(out.state);
+            if out.closed {
+                auto_gift_if_bot_winner(room);
+            }
+            return Some(json!({
+                "kind": "ser9a-throw",
+                "seat": seat,
+                "card": out.card,
+                "deuxieme": out.deuxieme,
+                "closed": out.closed,
+                "winner": out.winner,
+                "outOfTurn": true
+            }));
+        }
+    }
+
+    let stealers: Vec<usize> = (0..4)
+        .filter(|s| room.is_bot_seat(*s) && g.hands[*s].len() < SER9A_HAND_MAX)
+        .filter(|s| {
+            let l = (*s + 3) % 4;
+            let r = (*s + 1) % 4;
+            !g.stock.is_empty()
+                || !g.pile.is_empty()
+                || !g.hands[l].is_empty()
+                || !g.hands[r].is_empty()
+        })
+        .collect();
+    if stealers.is_empty() {
+        return None;
+    }
+    let seat = if room.is_bot_seat(g.turn) && stealers.contains(&g.turn) && rng.gen::<f64>() < 0.65 {
+        g.turn
+    } else {
+        stealers[rng.gen_range(0..stealers.len())]
+    };
+    let neighbours: Vec<usize> = [(seat + 3) % 4, (seat + 1) % 4]
+        .into_iter()
+        .filter(|v| !g.hands[*v].is_empty())
+        .collect();
+    let can_deck = !g.stock.is_empty() || !g.pile.is_empty();
+    let can_pile = !g.pile.is_empty();
+    let roll = rng.gen::<f64>();
+    if !neighbours.is_empty() && roll < 0.38 {
+        let victim = neighbours[rng.gen_range(0..neighbours.len())];
+        if let Ok(out) = ser9a_steal_neighbor(&g, seat, victim, rng) {
+            room.game = Some(out.state);
+            return Some(json!({"kind":"ser9a-neighbor","seat":seat,"from":victim,"card":out.card}));
+        }
+    }
+    if can_deck && roll < 0.8 {
+        if let Ok(out) = ser9a_steal_deck(&g, seat, rng) {
+            room.game = Some(out.state);
+            return Some(json!({
+                "kind": "ser9a-deck",
+                "seat": seat,
+                "card": out.card,
+                "reshuffled": out.reshuffled
+            }));
+        }
+    }
+    if can_pile {
+        if let Ok(out) = ser9a_steal_pile(&g, seat) {
+            room.game = Some(out.state);
+            return Some(json!({"kind":"ser9a-pile","seat":seat,"card":out.card}));
+        }
+    }
+    if can_deck {
+        if let Ok(out) = ser9a_steal_deck(&g, seat, rng) {
+            room.game = Some(out.state);
+            return Some(json!({
+                "kind": "ser9a-deck",
+                "seat": seat,
+                "card": out.card,
+                "reshuffled": out.reshuffled
+            }));
+        }
+    }
+    None
 }
 
 fn perform_bot_turn(room: &mut Room, rng: &mut impl Rng) -> Option<Value> {
@@ -187,7 +336,7 @@ fn perform_bot_turn(room: &mut Room, rng: &mut impl Rng) -> Option<Value> {
         if t.farcha && state.farcha_option.is_some() {
             if let Ok(f) = bot_farcha(&state, seat) {
                 let mut next = f.state;
-                arm_clock(&mut next);
+                arm_clock(&mut next, room);
                 room.game = Some(next);
                 auto_gift_if_bot_winner(room);
                 return Some(json!({"kind":"farcha","seat":seat,"value":f.value,"groups":f.groups,"took":true}));
@@ -208,7 +357,7 @@ fn perform_bot_turn(room: &mut Room, rng: &mut impl Rng) -> Option<Value> {
     };
     if pick.card_id.is_none() {
         if let Ok(mut next) = pass_turn(&pick.state) {
-            arm_clock(&mut next);
+            arm_clock(&mut next, room);
             room.game = Some(next);
             return Some(json!({"kind":"pass","seat":seat,"took":took}));
         }
@@ -219,7 +368,7 @@ fn perform_bot_turn(room: &mut Room, rng: &mut impl Rng) -> Option<Value> {
         Err(_) => return None,
     };
     let mut next = thrown.state;
-    arm_clock(&mut next);
+    arm_clock(&mut next, room);
     room.game = Some(next);
     if thrown.closed {
         auto_gift_if_bot_winner(room);
@@ -271,7 +420,7 @@ async fn run_schedule(state: Shared, code: String, epoch: u64, kind: SchedKind) 
                     .and_then(|a| a.card.clone());
                 let deux = !out.passed && out.state.deuxieme;
                 let mut next = out.state.clone();
-                arm_clock(&mut next);
+                arm_clock(&mut next, room);
                 room.game = Some(next);
                 let event = if out.passed {
                     json!({"kind":"timeout","seat":seat,"passed":true})
@@ -288,7 +437,28 @@ async fn run_schedule(state: Shared, code: String, epoch: u64, kind: SchedKind) 
                 room.last_event = Some(event);
                 Some(commit_state(room, true))
             }
-            SchedKind::Bot => {
+            SchedKind::Bot => loop {
+                let bot_turn = room.game.as_ref().is_some_and(|g| {
+                    g.phase == "play" && !g.over && room.is_bot_seat(g.turn)
+                });
+                // In Ser9a mode a house bot may first steal or use its
+                // out-of-turn throw license, then take its normal turn on a
+                // later tick.
+                if room.game.as_ref().is_some_and(|g| {
+                    g.ser9a && g.phase == "play" && !g.over && g.joker_plan.is_none()
+                }) && rng.gen::<f64>() < 0.5
+                {
+                    if let Some(ev) = bot_ser9a_action(room, &mut rng) {
+                        room.last_event = Some(ev);
+                        break Some(commit_state(room, true));
+                    }
+                }
+                if !bot_turn {
+                    // Human turn with Ser9a bots: nothing to do this tick;
+                    // reschedule without touching the turn clock.
+                    let sched = next_schedule(room);
+                    break Some(Commit { outbox: Vec::new(), epoch: room.epoch, sched });
+                }
                 let mut event = perform_bot_turn(room, &mut rng);
                 if event.is_none() {
                     if let Some(g) = room.game.clone() {
@@ -301,7 +471,7 @@ async fn run_schedule(state: Shared, code: String, epoch: u64, kind: SchedKind) 
                                     .find(|a| a.kind == "throw")
                                     .and_then(|a| a.card.clone());
                                 let mut next = out.state.clone();
-                                arm_clock(&mut next);
+                                arm_clock(&mut next, room);
                                 room.game = Some(next);
                                 event = Some(if out.passed {
                                     json!({"kind":"timeout","seat":seat,"passed":true})
@@ -319,10 +489,13 @@ async fn run_schedule(state: Shared, code: String, epoch: u64, kind: SchedKind) 
                         }
                     }
                 }
-                let Some(ev) = event else { return };
+                let Some(ev) = event else {
+                    let sched = next_schedule(room);
+                    break Some(Commit { outbox: Vec::new(), epoch: room.epoch, sched });
+                };
                 room.last_event = Some(ev);
-                Some(commit_state(room, true))
-            }
+                break Some(commit_state(room, true));
+            },
             SchedKind::GiftTimeout => {
                 let Some(g) = room.game.clone() else { return };
                 let Some(plan) = &g.joker_plan else { return };
@@ -377,6 +550,43 @@ fn valid_goal(v: Option<&Value>) -> u32 {
     if TARGETS.contains(&g) { g } else { TARGETS[0] }
 }
 
+fn valid_think_seconds(v: Option<&Value>) -> u32 {
+    let n = v.and_then(|x| x.as_i64()).unwrap_or(DEFAULT_THINK_SECONDS as i64);
+    n.clamp(MIN_THINK_SECONDS as i64, MAX_THINK_SECONDS as i64) as u32
+}
+
+fn valid_initial_need(v: Option<&Value>) -> i32 {
+    let n = v.and_then(|x| x.as_i64()).unwrap_or(INITIAL_MAN3A as i64);
+    n.clamp(MIN_OPENING_MAN3A as i64, MAX_OPENING_MAN3A as i64) as i32
+}
+
+fn apply_room_settings(room: &mut Room, v: &Value) {
+    if let Some(gv) = v.get("goal") {
+        room.goal = valid_goal(Some(gv));
+    }
+    if let Some(x) = v.get("thinkSeconds") {
+        room.think_seconds = valid_think_seconds(Some(x));
+    }
+    if let Some(x) = v.get("man3a").or_else(|| v.get("initialNeed")) {
+        room.initial_need = valid_initial_need(Some(x));
+    }
+    if let Some(x) = v.get("frichEveryRound").and_then(|x| x.as_bool()) {
+        room.frich_every_round = x;
+    }
+    if let Some(x) = v.get("ser9a").and_then(|x| x.as_bool()) {
+        room.ser9a = x;
+    }
+}
+
+fn room_settings(room: &Room) -> MatchSettings {
+    MatchSettings {
+        goal: room.goal,
+        initial_need: room.initial_need,
+        frich_every_round: room.frich_every_round,
+        ser9a: room.ser9a,
+    }
+}
+
 fn random_token() -> String {
     let mut rng = rand::rngs::StdRng::from_entropy();
     (0..24).map(|_| format!("{:x}", rng.gen_range(0..16u8))).collect()
@@ -394,6 +604,122 @@ fn clean_chat_text(v: Option<&Value>) -> String {
     let trimmed = stripped.trim();
     let capped: String = trimmed.chars().take(240).collect();
     capped.trim().to_string()
+}
+
+// ---------- Private neighbour whisper helpers (Ser9a) ----------
+
+fn card_ref_label(rank: u8, suit: u8) -> String {
+    let ranks = ["", "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+    let suits = ["♥", "♦", "♣", "♠"];
+    format!(
+        "{}{}",
+        ranks.get(rank as usize).copied().unwrap_or("?"),
+        suits.get(suit as usize).copied().unwrap_or("?")
+    )
+}
+
+// Parse a card mention like "7♥", "7h", "7 of hearts", "Q♠".
+fn parse_card_ref(text: &str) -> Option<(u8, u8, String)> {
+    let mut norm = String::new();
+    for ch in text.chars() {
+        match ch {
+            '♥' => norm.push_str(" h "),
+            '♦' => norm.push_str(" d "),
+            '♣' => norm.push_str(" c "),
+            '♠' => norm.push_str(" s "),
+            _ => norm.push(ch),
+        }
+    }
+    let tokens: Vec<String> = norm
+        .to_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_string())
+        .collect();
+    let rank_of = |t: &str| -> Option<u8> {
+        match t {
+            "a" | "ace" => Some(1),
+            "j" | "jack" => Some(11),
+            "q" | "queen" => Some(12),
+            "k" | "king" => Some(13),
+            "2" => Some(2),
+            "3" => Some(3),
+            "4" => Some(4),
+            "5" => Some(5),
+            "6" => Some(6),
+            "7" => Some(7),
+            "8" => Some(8),
+            "9" => Some(9),
+            "10" => Some(10),
+            _ => None,
+        }
+    };
+    let suit_of = |t: &str| -> Option<u8> {
+        match t {
+            "h" | "heart" | "hearts" => Some(0),
+            "d" | "diamond" | "diamonds" => Some(1),
+            "c" | "club" | "clubs" => Some(2),
+            "s" | "spade" | "spades" => Some(3),
+            _ => None,
+        }
+    };
+    // Combined tokens like "7h", "10s", "qs" (but not English words like "as").
+    for t in &tokens {
+        if t.len() >= 2 {
+            let (head, tail) = t.split_at(t.len() - 1);
+            let numeric = head.chars().all(|c| c.is_ascii_digit());
+            if (numeric || matches!(head, "j" | "q" | "k")) && rank_of(head).is_some() {
+                if let Some(s) = suit_of(tail) {
+                    let r = rank_of(head).unwrap();
+                    return Some((r, s, card_ref_label(r, s)));
+                }
+            }
+        }
+    }
+    for i in 0..tokens.len() {
+        if let Some(r) = rank_of(&tokens[i]) {
+            let mut j = i + 1;
+            if j < tokens.len() && tokens[j] == "of" {
+                j += 1;
+            }
+            if j < tokens.len() {
+                if let Some(s) = suit_of(&tokens[j]) {
+                    return Some((r, s, card_ref_label(r, s)));
+                }
+            }
+        }
+    }
+    None
+}
+
+// "give 7♥", "send me random", "hand me one": returns the rest of the request.
+fn give_command_rest(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    let split_at = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+    let verb = trimmed[..split_at].to_lowercase();
+    if !matches!(verb.as_str(), "give" | "send" | "hand") {
+        return None;
+    }
+    let mut rest = trimmed[split_at..].trim();
+    if rest.eq_ignore_ascii_case("me") {
+        rest = "";
+    } else if rest.len() > 3 && rest[..3].eq_ignore_ascii_case("me ") {
+        rest = rest[3..].trim();
+    }
+    Some(rest.to_string())
+}
+
+fn is_random_request(rest: &str) -> bool {
+    let lower = rest
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase();
+    if lower.is_empty() {
+        return true;
+    }
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    let allowed = ["random", "any", "anything", "one", "a", "card", "me"];
+    words.iter().all(|w| allowed.contains(w)) && words.iter().any(|w| !matches!(*w, "a" | "me"))
 }
 
 fn ids_from(msg: &Value) -> Vec<u32> {
@@ -417,9 +743,9 @@ fn promote_host(room: &mut Room) {
     }
 }
 
-fn keep_or_arm(old: &GameState, next: &mut GameState, reset: bool) {
+fn keep_or_arm(room: &Room, old: &GameState, next: &mut GameState, reset: bool) {
     if reset || next.phase != old.phase || next.round != old.round || next.turn != old.turn {
-        arm_clock(next);
+        arm_clock(next, room);
     } else {
         next.deadline = old.deadline;
         next.timer_total = old.timer_total;
@@ -505,7 +831,7 @@ fn apply_action(
                     next = done;
                 }
             }
-            keep_or_arm(&g, &mut next, true);
+            keep_or_arm(room, &g, &mut next, true);
             room.game = Some(next);
             room.frich_votes = [None; 4];
             room.last_event = Some(json!({"kind": "frich", "cancelled": out.cancelled}));
@@ -535,7 +861,7 @@ fn apply_action(
             };
             let out = gift_joker(&g, &kind)?;
             let mut next = out.state;
-            keep_or_arm(&g, &mut next, false);
+            keep_or_arm(room, &g, &mut next, false);
             room.game = Some(next);
             room.last_event = Some(json!({
                 "kind": "gift",
@@ -558,7 +884,7 @@ fn apply_action(
             }
             let dealt = next_round(&g, rng)?;
             let mut next = finish_dealing(&dealt)?;
-            keep_or_arm(&g, &mut next, true);
+            keep_or_arm(room, &g, &mut next, true);
             room.game = Some(next);
             room.frich_votes = [None; 4];
             room.last_event = Some(json!({"kind": "nextRound"}));
@@ -568,12 +894,10 @@ fn apply_action(
             if room.host_seat() != Some(seat) {
                 return Err(err("not_host", "Only the host deals a new match."));
             }
-            if let Some(gv) = msg.get("goal") {
-                room.goal = valid_goal(Some(gv));
-            }
-            let m = create_match(room.goal, rng);
+            apply_room_settings(room, msg);
+            let m = create_match_with(room_settings(room), rng);
             let mut next = begin_round_online(&m, rng)?;
-            arm_clock(&mut next);
+            arm_clock(&mut next, room);
             room.game = Some(next);
             room.frich_votes = [None; 4];
             room.last_event = Some(json!({"kind": "newMatch"}));
@@ -582,7 +906,7 @@ fn apply_action(
         "draw" => {
             let out = draw(&g, seat, rng)?;
             let mut next = out.state;
-            keep_or_arm(&g, &mut next, false);
+            keep_or_arm(room, &g, &mut next, false);
             room.game = Some(next);
             room.last_event = Some(json!({
                 "kind": "draw",
@@ -595,7 +919,7 @@ fn apply_action(
         "take" => {
             let out = take_discard(&g, seat)?;
             let mut next = out.state;
-            keep_or_arm(&g, &mut next, false);
+            keep_or_arm(room, &g, &mut next, false);
             room.game = Some(next);
             room.last_event = Some(json!({
                 "kind": "take",
@@ -609,7 +933,7 @@ fn apply_action(
             let ids = ids_from(msg);
             let out = stage_meld(&g, seat, &ids)?;
             let mut next = out.state;
-            keep_or_arm(&g, &mut next, false);
+            keep_or_arm(room, &g, &mut next, false);
             room.game = Some(next);
             let mut ev = json!({
                 "kind": "stage",
@@ -636,7 +960,7 @@ fn apply_action(
             let out = add_to_meld(&g, seat, idx, &ids)?;
             let owner = out.state.melds[idx].owner;
             let mut next = out.state;
-            keep_or_arm(&g, &mut next, false);
+            keep_or_arm(room, &g, &mut next, false);
             room.game = Some(next);
             room.last_event = Some(json!({
                 "kind": "add",
@@ -657,7 +981,7 @@ fn apply_action(
             let closed = out.closed;
             let deuxieme = out.deuxieme;
             let reset = closed;
-            keep_or_arm(&g, &mut next, reset);
+            keep_or_arm(room, &g, &mut next, reset);
             room.game = Some(next);
             if closed {
                 auto_gift_if_bot_winner(room);
@@ -683,7 +1007,7 @@ fn apply_action(
                 return Err(err("must_play", "You still hold normal cards — draw and throw one."));
             }
             let mut next = pass_turn(&g)?;
-            keep_or_arm(&g, &mut next, true);
+            keep_or_arm(room, &g, &mut next, true);
             room.game = Some(next);
             room.last_event = Some(json!({"kind": "pass", "seat": seat}));
             Ok(commit_state(room, true))
@@ -691,9 +1015,110 @@ fn apply_action(
         "centerPenalty" => {
             let out = center_penalty(&g, seat)?;
             let mut next = out.state;
-            keep_or_arm(&g, &mut next, false);
+            keep_or_arm(room, &g, &mut next, false);
             room.game = Some(next);
             room.last_event = Some(json!({"kind": "centerPenalty", "seat": seat, "penalty": out.penalty}));
+            Ok(commit_state(room, true))
+        }
+        "ser9a-steal-deck" => {
+            let out = ser9a_steal_deck(&g, seat, rng)?;
+            let mut next = out.state;
+            keep_or_arm(room, &g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "ser9a-deck",
+                "seat": seat,
+                "card": out.card,
+                "reshuffled": out.reshuffled
+            }));
+            Ok(commit_state(room, true))
+        }
+        "ser9a-steal-pile" => {
+            let out = ser9a_steal_pile(&g, seat)?;
+            let mut next = out.state;
+            keep_or_arm(room, &g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "ser9a-pile",
+                "seat": seat,
+                "card": out.card
+            }));
+            Ok(commit_state(room, true))
+        }
+        "ser9a-steal-neighbor" | "ser9a-steal-neighbour" => {
+            let local = msg
+                .get("from")
+                .or_else(|| msg.get("seat"))
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| err("no_seat", "Choose the neighbour to take from."))? as usize;
+            if local >= 4 {
+                return Err(err("not_neighbor", "You can only take from the player on your right or your left."));
+            }
+            let victim = (seat + local) % 4;
+            let out = ser9a_steal_neighbor(&g, seat, victim, rng)?;
+            let mut next = out.state;
+            keep_or_arm(room, &g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "ser9a-neighbor",
+                "seat": seat,
+                "from": victim,
+                "card": out.card
+            }));
+            Ok(commit_state(room, true))
+        }
+        "ser9a-give" | "ser9a-give-card" => {
+            let local = msg
+                .get("to")
+                .or_else(|| msg.get("seat"))
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| err("no_seat", "Choose the neighbour to give to."))? as usize;
+            if local >= 4 {
+                return Err(err("not_neighbor", "You can only give to the player on your right or your left."));
+            }
+            let to = (seat + local) % 4;
+            let card_id = msg
+                .get("cardId")
+                .or_else(|| msg.get("id"))
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| err("no_card", "No card chosen."))? as u32;
+            let out = ser9a_give_card(&g, seat, to, card_id)?;
+            let mut next = out.state;
+            keep_or_arm(room, &g, &mut next, false);
+            room.game = Some(next);
+            room.last_event = Some(json!({
+                "kind": "ser9a-give",
+                "seat": seat,
+                "from": seat,
+                "to": to,
+                "card": out.card
+            }));
+            Ok(commit_state(room, true))
+        }
+        "ser9a-throw" => {
+            let card_id = msg
+                .get("cardId")
+                .or_else(|| msg.get("id"))
+                .and_then(|v| v.as_u64())
+                .ok_or_else(|| err("no_card", "No card chosen."))? as u32;
+            let out = ser9a_throw(&g, seat, card_id)?;
+            let mut next = out.state;
+            let closed = out.closed;
+            let deuxieme = out.deuxieme;
+            keep_or_arm(room, &g, &mut next, closed);
+            room.game = Some(next);
+            if closed {
+                auto_gift_if_bot_winner(room);
+            }
+            room.last_event = Some(json!({
+                "kind": "ser9a-throw",
+                "seat": seat,
+                "card": out.card,
+                "deuxieme": deuxieme,
+                "closed": closed,
+                "winner": out.winner,
+                "outOfTurn": g.turn != seat
+            }));
             Ok(commit_state(room, true))
         }
         other => Err(err("unknown_action", &format!("Unknown table action: {other}"))),
@@ -766,6 +1191,7 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
             }
             let mut room = Room::new(code.clone(), token.clone(), name, conn.tx.clone(), conn.id);
             room.goal = goal;
+            apply_room_settings(&mut room, v);
             let payload = lobby_payload(&room, 0).to_string();
             rooms.insert(code.clone(), room);
             drop(rooms);
@@ -867,16 +1293,20 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                             if goal_opt.is_some() {
                                 room.goal = valid_goal(goal_opt.as_ref());
                             }
+                            apply_room_settings(room, v);
                             room.fill_bots();
                             let mut rng = rand::rngs::StdRng::from_entropy();
-                            let m = create_match(room.goal, &mut rng);
+                            let m = create_match_with(room_settings(room), &mut rng);
                             match begin_round_online(&m, &mut rng) {
-                                Ok(mut next) => {
-                                    arm_clock(&mut next);
+                                Ok(next) => {
                                     room.game = Some(next);
                                     room.started = true;
                                     room.frich_votes = [None; 4];
                                     room.last_event = Some(json!({"kind": "start"}));
+                                    let think_seconds = room.think_seconds;
+                                    if let Some(game) = room.game.as_mut() {
+                                        arm_clock_secs(game, think_seconds);
+                                    }
                                     Ok(commit_state(room, true))
                                 }
                                 Err(e) => Err(e),
@@ -890,18 +1320,17 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                 Err(e) => send_err(&conn.tx, e.code, &e.message),
             }
         }
-        "setGoal" => {
+        "setGoal" | "setSettings" | "settings" => {
             let Some(code) = conn.room.clone() else { return };
             let Some(seat) = conn.seat else { return };
-            let goal = valid_goal(v.get("goal"));
             let outbox = {
                 let mut rooms = state.rooms.lock().await;
                 let Some(room) = rooms.get_mut(&code) else { return };
                 if room.started || room.host_seat() != Some(seat) {
-                    send_err(&conn.tx, "not_host", "Only the host sets the target before the deal.");
+                    send_err(&conn.tx, "not_host", "Only the host sets the table before the deal.");
                     return;
                 }
-                room.goal = goal;
+                apply_room_settings(room, v);
                 lobby_outbox(room)
             };
             send_outbox(outbox);
@@ -937,6 +1366,220 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                 return;
             }
             let Some(code) = conn.room.clone() else { return };
+            // Private Ser9a whisper to a neighbour. `to` is the sender's local
+            // seat offset (1 or 3); only the two seats involved ever see it.
+            if let Some(to_local) = v.get("to").and_then(|x| x.as_u64()) {
+                let result: Result<(Vec<(Tx, String)>, Option<Commit>), EngineError> = {
+                    let mut rooms = state.rooms.lock().await;
+                    let Some(room) = rooms.get_mut(&code) else { return };
+                    let seat = match conn.seat {
+                        Some(s) => s,
+                        None => {
+                            drop(rooms);
+                            send_err(&conn.tx, "spectator", "Only seated players can whisper.");
+                            return;
+                        }
+                    };
+                    let sender_name = match room.seats.get(seat).and_then(|p| p.as_ref()) {
+                        Some(p) if !p.is_bot => p.name.clone(),
+                        _ => return,
+                    };
+                    let ser9a_on = room.ser9a
+                        && room.game.as_ref().is_some_and(|g| g.ser9a);
+                    if !ser9a_on {
+                        Err(err("not_ser9a", "Private neighbour chat is only available in Ser9a mode."))
+                    } else if to_local >= 4 {
+                        Err(err("not_neighbor", "You can only whisper to the player on your right or left."))
+                    } else {
+                        let target = (seat + to_local as usize) % 4;
+                        if target == seat || !is_neighbour(seat, target) {
+                            Err(err("not_neighbor", "You can only whisper to the player on your right or left."))
+                        } else if room.seats.get(target).and_then(|p| p.as_ref()).is_none() {
+                            Err(err("no_seat", "That seat is empty."))
+                        } else {
+                            let ts = now_ms();
+                            room.whispers.push(json!({
+                                "from": seat,
+                                "to": target,
+                                "name": sender_name,
+                                "text": text.clone(),
+                                "ts": ts,
+                            }));
+                            if room.whispers.len() > 120 {
+                                let excess = room.whispers.len() - 120;
+                                room.whispers.drain(0..excess);
+                            }
+                            room.last_active = ts;
+                            let mut out: Vec<(Tx, String)> = Vec::new();
+                            for other in [seat, target] {
+                                let Some(pl) = room.seats.get(other).and_then(|p| p.as_ref()) else { continue };
+                                if pl.is_bot || !pl.connected {
+                                    continue;
+                                }
+                                let Some(tx) = &pl.tx else { continue };
+                                let local_from = local_seat(other, seat);
+                                let local_to = local_seat(other, target);
+                                let shown = if seat == other { "You".to_string() } else { sender_name.clone() };
+                                let payload = json!({
+                                    "type": "chat",
+                                    "private": true,
+                                    "seat": local_from,
+                                    "to": local_to,
+                                    "name": shown,
+                                    "text": text.clone(),
+                                    "ts": ts,
+                                });
+                                out.push((tx.clone(), payload.to_string()));
+                            }
+
+                            // A house bot answers a neighbour's whisper honestly:
+                            // questions get yes/no, give requests hand the card over.
+                            let mut commit: Option<Commit> = None;
+                            let mut commit_needed = false;
+                            if room.is_bot_seat(target) {
+                                if let Some(g) = room.game.clone() {
+                                    let bot_name = room
+                                        .seats
+                                        .get(target)
+                                        .and_then(|p| p.as_ref())
+                                        .map(|p| p.name.clone())
+                                        .unwrap_or_default();
+                                    let bot_first = bot_name
+                                        .split_whitespace()
+                                        .next()
+                                        .unwrap_or("neighbour")
+                                        .to_string();
+                                    let request = text.clone();
+                                    let mut rng = rand::rngs::StdRng::from_entropy();
+                                    let reply: String;
+                                    if let Some(rest) = give_command_rest(&request) {
+                                        let wants_random = is_random_request(&rest);
+                                        let card_ref = if wants_random { None } else { parse_card_ref(&rest) };
+                                        if !wants_random && card_ref.is_none() {
+                                            reply = format!(
+                                                "Which card? Write /{bot_first} give 7♥ or /{bot_first} give random."
+                                            );
+                                        } else if g.hands[target].is_empty() {
+                                            reply = "I have no cards.".to_string();
+                                        } else if g.hands[seat].len() >= SER9A_HAND_MAX {
+                                            reply = "Your hand is full (16 cards).".to_string();
+                                        } else if let Some((r, s, label)) = &card_ref {
+                                            let found = g.hands[target]
+                                                .iter()
+                                                .find(|c| !c.is_joker() && c.rank() == *r && c.suit() == *s)
+                                                .cloned();
+                                            if let Some(card) = found {
+                                                match ser9a_give_card(&g, target, seat, card.id) {
+                                                    Ok(out) => {
+                                                        let mut next = out.state;
+                                                        keep_or_arm(room, &g, &mut next, false);
+                                                        room.game = Some(next);
+                                                        room.last_event = Some(json!({
+                                                            "kind": "ser9a-give",
+                                                            "seat": target,
+                                                            "from": target,
+                                                            "to": seat,
+                                                            "card": out.card
+                                                        }));
+                                                        commit_needed = true;
+                                                        reply = format!("Here is {label}.");
+                                                    }
+                                                    Err(e) => reply = e.message,
+                                                }
+                                            } else {
+                                                reply = format!("No, I do not have {label}.");
+                                            }
+                                        } else {
+                                            let idx = if g.hands[target].len() > 1 {
+                                                rng.gen_range(0..g.hands[target].len())
+                                            } else {
+                                                0
+                                            };
+                                            let card = g.hands[target][idx].clone();
+                                            let label = card_label(&card);
+                                            match ser9a_give_card(&g, target, seat, card.id) {
+                                                Ok(out) => {
+                                                    let mut next = out.state;
+                                                    keep_or_arm(room, &g, &mut next, false);
+                                                    room.game = Some(next);
+                                                    room.last_event = Some(json!({
+                                                        "kind": "ser9a-give",
+                                                        "seat": target,
+                                                        "from": target,
+                                                        "to": seat,
+                                                        "card": out.card
+                                                    }));
+                                                    commit_needed = true;
+                                                    reply = format!("Here is {label}.");
+                                                }
+                                                Err(e) => reply = e.message,
+                                            }
+                                        }
+                                    } else if let Some((r, s, label)) = parse_card_ref(&request) {
+                                        let has = g.hands[target]
+                                            .iter()
+                                            .any(|c| !c.is_joker() && c.rank() == r && c.suit() == s);
+                                        reply = if has {
+                                            format!(
+                                                "Yes, I have {label}. Ask /{bot_first} give {label} if you want it."
+                                            )
+                                        } else {
+                                            format!("No, I do not have {label}.")
+                                        };
+                                    } else {
+                                        reply = "Ok.".to_string();
+                                    }
+                                    let reply_ts = now_ms().max(ts + 1);
+                                    room.whispers.push(json!({
+                                        "from": target,
+                                        "to": seat,
+                                        "name": bot_name,
+                                        "text": reply.clone(),
+                                        "ts": reply_ts,
+                                    }));
+                                    if room.whispers.len() > 120 {
+                                        let excess = room.whispers.len() - 120;
+                                        room.whispers.drain(0..excess);
+                                    }
+                                    if let Some(pl) = room.seats.get(seat).and_then(|p| p.as_ref()) {
+                                        if !pl.is_bot && pl.connected {
+                                            if let Some(tx) = &pl.tx {
+                                                let payload = json!({
+                                                    "type": "chat",
+                                                    "private": true,
+                                                    "seat": local_seat(seat, target),
+                                                    "to": local_seat(seat, seat),
+                                                    "name": bot_name,
+                                                    "text": reply,
+                                                    "ts": reply_ts,
+                                                });
+                                                out.push((tx.clone(), payload.to_string()));
+                                            }
+                                        }
+                                    }
+                                    if commit_needed {
+                                        commit = Some(commit_state(room, true));
+                                    }
+                                }
+                            }
+                            Ok((out, commit))
+                        }
+                    }
+                };
+                match result {
+                    Ok((out, commit)) => {
+                        // Send the whisper replies before the state broadcast so
+                        // the state payload's chat history (which includes the
+                        // stored whispers) replaces instead of duplicating them.
+                        send_outbox(out);
+                        if let Some(c) = commit {
+                            finish_commit(state, &code, c);
+                        }
+                    }
+                    Err(e) => send_err(&conn.tx, e.code, &e.message),
+                }
+                return;
+            }
             let outbox: Vec<(Tx, String)> = {
                 let mut rooms = state.rooms.lock().await;
                 let Some(room) = rooms.get_mut(&code) else { return };

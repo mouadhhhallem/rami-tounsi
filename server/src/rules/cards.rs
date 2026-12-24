@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 // Pure card, meld and solver rules ported from engine/rami-engine.js.
 // Card shape matches the browser engine: { s, r, id } or { j, d, id }.
 
