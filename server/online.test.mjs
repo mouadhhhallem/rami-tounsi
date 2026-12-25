@@ -691,7 +691,7 @@ function checkPrivacy(msg, humanCount) {
   }
   assert.equal(msgs[J].state.hands[0].length, 14);
 
-  // Off-turn deck steals: hand grows to the Ser9a cap (18, or 19 for El Jarey).
+  // Out-of-turn steals are limited to one per round per seat.
   const S2 = (J + 2) % 4;
   const beforeS2Hand = cur[S2].state.hands[0].length;
   const deadlineBefore = cur[S2].state.deadline;
@@ -705,6 +705,7 @@ function checkPrivacy(msg, humanCount) {
       assert.equal(msgs[i].state.hands[0].length, beforeS2Hand + 1);
       assert.ok(msgs[i].state.hands[0].some((c) => c.id === ev.card.id));
       assert.equal(msgs[i].state.ser9aStole, 0);
+      assert.equal(msgs[i].state.ser9aOut[0], 1, 'out-of-turn steal counted once');
     } else {
       assert.equal('card' in ev, false, 'deck steal hides card from other seats');
       assert.equal(msgs[i].state.handCounts[loc(i, S2)], beforeS2Hand + 1);
@@ -712,37 +713,55 @@ function checkPrivacy(msg, humanCount) {
     assert.equal(msgs[i].state.turn, loc(i, (J + 1) % 4), 'steal keeps the turn');
     assert.equal(msgs[i].state.deadline, deadlineBefore, 'steal keeps the turn clock');
   }
-  const capS2 = cur[S2].state.handMax[0];
-  while (cur[S2].state.hands[0].length < capS2) {
-    clients[S2].action('ser9a-steal-deck');
-    msgs = await allStates('ser9a-deck');
-  }
-  assert.equal(cur[S2].state.hands[0].length, capS2, 'hand reached the cap');
-  assert.ok([18, 19].includes(capS2), 'cap is 18 or 19');
   clients[S2].action('ser9a-steal-deck');
-  const fullErr = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'hand_full', 3000, 'deck steal full hand');
-  assert.equal(fullErr.code, 'hand_full');
-
-  // Out-of-turn throw license from the el-carta steal, used once.
+  const limitErr = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'ser9a_limit', 3000, 'second out-of-turn steal');
+  assert.equal(limitErr.code, 'ser9a_limit');
+  const capS2 = cur[S2].state.handMax[0];
+  assert.ok([18, 19].includes(capS2), 'cap is 18 or 19');
+  // A steal never lets you throw out of turn.
   const s2Throw = cur[S2].state.hands[0].find((c) => !c.j);
   clients[S2].action('ser9a-throw', { cardId: s2Throw.id });
-  msgs = await allStates('ser9a-throw');
+  const offTurn = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', 3000, 'no out-of-turn throw');
+  assert.equal(offTurn.code, 'not_your_turn');
+
+  // Vote-to-kick is for bot games only: online refuses it.
+  clients[0].action('vote_kick', { targetSeat: 1 });
+  const kickErr = await clients[0].waitFor((m) => m.type === 'error' && m.code === 'kick_bots_only', 3000, 'online kick off');
+  assert.equal(kickErr.code, 'kick_bots_only');
+
+  // On your turn one steal counts as the draw; a second steal is refused, then throw.
+  const T = (J + 1) % 4;
+  const tBefore = cur[T].state.hands[0].length;
+  const jSeenByT = cur[T].state.handCounts[loc(T, J)];
+  clients[T].action('ser9a-steal-neighbor', { from: loc(T, J) });
+  msgs = await allStates('ser9a-neighbor');
   for (let i = 0; i < 4; i++) {
     const ev = msgs[i].event;
-    assert.equal(ev.seat, loc(i, S2));
-    assert.equal(ev.card.id, s2Throw.id);
-    assert.equal(ev.outOfTurn, true);
-    assert.equal(ev.closed, false);
-    assert.equal(msgs[i].state.pile.at(-1).id, s2Throw.id);
-    assert.equal(msgs[i].state.turn, loc(i, (J + 1) % 4), 'out-of-turn throw keeps the turn');
-    assert.equal(msgs[i].state.ser9aStole, null);
+    assert.equal(ev.seat, loc(i, T));
+    assert.equal(ev.from, loc(i, J));
+    if (i === T || i === J) assert.ok(ev.card, 'actor and victim see the stolen card');
+    else assert.equal('card' in ev, false, 'other seats do not see the stolen card');
+    assert.equal(msgs[i].state.handCounts[loc(i, T)], tBefore + 1);
+    assert.equal(msgs[i].state.handCounts[loc(i, J)], jSeenByT - 1);
   }
-  assert.equal(msgs[S2].state.hands[0].length, capS2 - 1);
-  clients[S2].action('ser9a-throw', { cardId: cur[S2].state.hands[0].find((c) => !c.j).id });
-  const noLicense = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'ser9a_throw', 3000, 'throw needs license');
-  assert.equal(noLicense.code, 'ser9a_throw');
+  assert.ok(msgs[T].state.msg.startsWith('You took '), msgs[T].state.msg);
+  assert.ok(msgs[J].state.msg.includes('from your hand'), msgs[J].state.msg);
+  assert.equal(msgs[T].state.drawn, true, 'own-turn neighbour steal counts as the draw');
+  assert.notEqual(msgs[T].state.ser9aStole, 0, 'neighbour steal does not mark a deck steal');
+  assert.equal(msgs[T].state.ser9aOut[0], 0, 'own-turn steal is not an out-of-turn steal');
+  clients[T].action('ser9a-steal-pile');
+  const twice = await clients[T].waitFor((m) => m.type === 'error' && m.code === 'already_drew', 3000, 'second steal in the same turn');
+  assert.equal(twice.code, 'already_drew');
+  // The reported bug: after stealing from your neighbour on your turn you can throw.
+  const tThrow = cur[T].state.hands[0].find((c) => !c.j);
+  clients[T].action('throw', { cardId: tThrow.id });
+  msgs = await allStates('throw');
+  assert.equal(msgs[T].state.turn, loc(T, (T + 1) % 4));
+  assert.equal(msgs[T].state.pile.at(-1).id, tThrow.id);
+  assert.equal(msgs[T].state.hands[0].length, tBefore, '14 -> 15 steal -> 14 throw');
+  assert.equal(msgs[T].state.scores[0], 0, 'no centre +50 on a normal throw');
 
-  // Any seat can take the latest thrown card, even off turn; no throw license.
+  // Any other seat can take the latest thrown card once, out of turn; no throw license.
   const K = (J + 3) % 4;
   const pileTop = cur[K].state.pile.at(-1);
   const pileLenBefore = cur[K].state.pile.length;
@@ -755,7 +774,7 @@ function checkPrivacy(msg, humanCount) {
     if (i === K) {
       assert.equal(ev.card.id, pileTop.id, 'pile thief sees the card');
       assert.equal(msgs[i].state.hands[0].length, kBefore + 1);
-      assert.equal(msgs[i].state.ser9aStole, null);
+      assert.notEqual(msgs[i].state.ser9aStole, 0, 'pile steal does not mark a deck steal');
     } else {
       assert.equal('card' in ev, false);
       assert.equal(msgs[i].state.handCounts[loc(i, K)], kBefore + 1);
@@ -764,38 +783,10 @@ function checkPrivacy(msg, humanCount) {
   }
   assert.equal(msgs[K].state.pile.some((c) => c.id === pileTop.id), false, 'top pile card removed');
   clients[K].action('ser9a-throw', { cardId: cur[K].state.hands[0].find((c) => !c.j).id });
-  const pileNoLicense = await clients[K].waitFor((m) => m.type === 'error' && m.code === 'ser9a_throw', 3000, 'pile steal gives no license');
-  assert.equal(pileNoLicense.code, 'ser9a_throw');
+  const pileNoThrow = await clients[K].waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', 3000, 'pile steal gives no license');
+  assert.equal(pileNoThrow.code, 'not_your_turn');
 
-  // Neighbour steal (random card, 15->16 hand growth); actor and victim see the card.
-  const T = (J + 1) % 4;
-  const tBefore = cur[T].state.hands[0].length;
-  const jBefore = cur[J].state.hands[0].length;
-  clients[T].action('ser9a-steal-neighbor', { from: loc(T, J) });
-  msgs = await allStates('ser9a-neighbor');
-  for (let i = 0; i < 4; i++) {
-    const ev = msgs[i].event;
-    assert.equal(ev.seat, loc(i, T));
-    assert.equal(ev.from, loc(i, J));
-    if (i === T || i === J) assert.ok(ev.card, 'actor and victim see the stolen card');
-    else assert.equal('card' in ev, false, 'other seats do not see the stolen card');
-    assert.equal(msgs[i].state.handCounts[loc(i, T)], tBefore + 1);
-    assert.equal(msgs[i].state.handCounts[loc(i, J)], jBefore - 1);
-  }
-  assert.ok(msgs[T].state.msg.startsWith('You took '), msgs[T].state.msg);
-  assert.ok(msgs[J].state.msg.includes('from your hand'), msgs[J].state.msg);
-  assert.equal(msgs[T].state.drawn, true, 'own-turn neighbour steal counts as the draw');
-  assert.equal(msgs[T].state.ser9aStole, null, 'neighbour steal is not a deck-steal license');
-  // The reported bug: after stealing from your neighbour on your turn you can throw.
-  const tThrow = cur[T].state.hands[0].find((c) => !c.j);
-  clients[T].action('throw', { cardId: tThrow.id });
-  msgs = await allStates('throw');
-  assert.equal(msgs[T].state.turn, loc(T, (T + 1) % 4));
-  assert.equal(msgs[T].state.pile.at(-1).id, tThrow.id);
-  assert.equal(msgs[T].state.hands[0].length, tBefore, '14 -> 15 steal -> 14 throw');
-  assert.equal(msgs[T].state.scores[0], 0, 'no centre +50 on a normal throw');
-
-  // Giving a card to a neighbour (actor and recipient see it); full hands refuse more.
+  // Giving a card to a neighbour (actor and recipient see it).
   const U = S2;
   const giveCard = cur[U].state.hands[0].find((c) => !c.j);
   const uBefore = cur[U].state.hands[0].length;
@@ -812,18 +803,68 @@ function checkPrivacy(msg, humanCount) {
     assert.equal(msgs[i].state.handCounts[loc(i, K)], kBeforeGive + 1);
   }
   assert.ok(msgs[K].state.hands[0].some((c) => c.id === giveCard.id));
-  const capK = cur[K].state.handMax[0];
-  while (cur[K].state.hands[0].length < capK) {
-    clients[K].action('ser9a-steal-deck');
-    await allStates('ser9a-deck');
-  }
-  assert.equal(cur[K].state.hands[0].length, capK, 'K hand at cap');
-  clients[K].action('ser9a-steal-pile');
-  const kFull = await clients[K].waitFor((m) => m.type === 'error' && m.code === 'hand_full', 3000, 'full hand steal');
-  assert.equal(kFull.code, 'hand_full');
   clients[U].action('ser9a-give', { to: 2, cardId: msgs[U].state.hands[0].find((c) => !c.j).id });
   const giveNotN = await clients[U].waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, 'give opposite');
   assert.equal(giveNotN.code, 'not_neighbor');
+
+  // Show the asked card in the air: target shows, asker declines, then accepts.
+  const askerP = T;
+  const giverQ = J;
+  const shownCard = cur[giverQ].state.hands[0].find((c) => !c.j);
+  clients[askerP].action('ser9a_ask', { to: loc(askerP, giverQ), card: { s: shownCard.s, r: shownCard.r } });
+  const [askP, askQ] = await Promise.all([
+    clients[askerP].waitFor((m) => m.type === 'ser9a_ask' && m.role === 'asker', 3000, 'ask seen by asker'),
+    clients[giverQ].waitFor((m) => m.type === 'ser9a_ask' && m.role === 'target', 3000, 'ask seen by target'),
+  ]);
+  assert.ok(askQ.canGiveAll, 'the target holds the asked card');
+  assert.equal(askP.canGiveAll, false);
+  clients[giverQ].action('ser9a_show', { askId: askQ.askId, to: loc(giverQ, askerP), cardId: shownCard.id });
+  const [showP, showQ] = await Promise.all([
+    clients[askerP].waitFor((m) => m.type === 'ser9a_show', 3000, 'show seen by asker'),
+    clients[giverQ].waitFor((m) => m.type === 'ser9a_show', 3000, 'show seen by giver'),
+  ]);
+  assert.equal(showP.card.r, shownCard.r);
+  assert.equal(showP.card.s, shownCard.s);
+  assert.equal(showP.cardId, shownCard.id);
+  assert.equal(showQ.cardId, shownCard.id);
+  assert.equal(showP.from, loc(askerP, giverQ));
+  assert.equal(showP.to, 0);
+  assert.equal(showQ.from, 0);
+  assert.equal(showQ.to, loc(giverQ, askerP));
+  await sleep(120);
+  for (let i = 0; i < 4; i++) {
+    if (i === askerP || i === giverQ) continue;
+    assert.equal(clients[i].queue.some((m) => m.type === 'ser9a_show'), false, 'other seats never see the shown card');
+  }
+  assert.equal(spec.queue.some((m) => m.type === 'ser9a_show'), false, 'spectator never sees the shown card');
+  // Take back: the card returns to the giver's hand, nobody gets it.
+  clients[giverQ].action('ser9a_show_cancel', {});
+  const [cancelP, cancelQ] = await Promise.all([
+    clients[askerP].waitFor((m) => m.type === 'ser9a_show_cancel', 3000, 'cancel seen by asker'),
+    clients[giverQ].waitFor((m) => m.type === 'ser9a_show_cancel', 3000, 'cancel seen by giver'),
+  ]);
+  assert.equal(cancelP.from, loc(askerP, giverQ));
+  assert.equal(cancelQ.from, 0);
+  assert.equal(cur[giverQ].state.hands[0].some((c) => c.id === shownCard.id), true, 'card stayed in the giver hand');
+  // Show again and accept: the shown card slides out of the air to the asker.
+  clients[giverQ].action('ser9a_show', { askId: askQ.askId, to: loc(giverQ, askerP), cardId: shownCard.id });
+  await Promise.all([
+    clients[askerP].waitFor((m) => m.type === 'ser9a_show', 3000, 'show 2 asker'),
+    clients[giverQ].waitFor((m) => m.type === 'ser9a_show', 3000, 'show 2 giver'),
+  ]);
+  const pBeforeAccept = cur[askerP].state.hands[0].length;
+  const qBeforeAccept = cur[giverQ].state.hands[0].length;
+  clients[askerP].action('ser9a_show_accept', {});
+  msgs = await allStates('ser9a-give');
+  for (let i = 0; i < 4; i++) {
+    const ev = msgs[i].event;
+    assert.equal(ev.seat, loc(i, giverQ));
+    assert.equal(ev.to, loc(i, askerP));
+    assert.ok(ev.count >= 1);
+    assert.equal(msgs[i].state.handCounts[loc(i, askerP)], pBeforeAccept + ev.count);
+    assert.equal(msgs[i].state.handCounts[loc(i, giverQ)], qBeforeAccept - ev.count);
+  }
+  assert.ok(cur[askerP].state.hands[0].some((c) => c.id === shownCard.id), 'shown card landed in the asker hand');
 
   // Deuxième: throwing a card while holding its twin announces it to everyone.
   const findTwin = (seat) => {
@@ -835,21 +876,35 @@ function checkPrivacy(msg, humanCount) {
     }
     return null;
   };
-  const H = [J, T, U].find((seat) => cur[seat].state.hands[0].length < 18 && findTwin(seat));
-  assert.ok(H != null, 'some human holds a twin');
-  const twin = findTwin(H);
-  clients[H].action('ser9a-steal-deck');
-  msgs = await allStates('ser9a-deck');
-  assert.ok(cur[H].state.hands[0].length <= 19);
-  clients[H].action('ser9a-throw', { cardId: twin.id });
-  const deuxMsgs = await Promise.all(
-    clients.map((c, i) => c.waitFor((m) => m.type === 'state' && m.event?.kind === 'ser9a-throw' && m.event?.card?.id === twin.id, 5000, 'deux throw ' + i))
-  );
-  for (let i = 0; i < 4; i++) {
-    assert.equal(deuxMsgs[i].event.deuxieme, true, 'Deuxième announced');
-    assert.equal(deuxMsgs[i].state.deuxieme, true, 'thrown card locked');
-    assert.equal(deuxMsgs[i].state.pile.at(-1).id, twin.id);
+  let deuxDone = false;
+  for (let step = 0; step < 10 && !deuxDone; step++) {
+    if (cur[0].state.phase !== 'play' || cur[0].state.over) break;
+    const turn = cur[0].state.turn; // host view: local seat numbers equal actual seats
+    if (!cur[turn].state.drawn) {
+      clients[turn].action('draw');
+      await allStates('draw');
+    }
+    const twin = findTwin(turn);
+    const pick = twin || cur[turn].state.hands[0].find((c) => !c.j);
+    if (!pick) break;
+    clients[turn].action('throw', { cardId: pick.id });
+    if (twin) {
+      const deuxMsgs = await Promise.all(
+        clients.map((c, i) => c.waitFor((m) => m.type === 'state' && m.event?.kind === 'throw' && m.event?.card?.id === pick.id, 5000, 'deux throw ' + i))
+      );
+      for (let i = 0; i < 4; i++) {
+        assert.equal(deuxMsgs[i].event.deuxieme, true, 'Deuxième announced');
+        assert.equal(deuxMsgs[i].state.deuxieme, true, 'thrown card locked');
+        assert.equal(deuxMsgs[i].state.pile.at(-1).id, pick.id);
+      }
+      for (let i = 0; i < 4; i++) cur[i] = deuxMsgs[i];
+      deuxDone = true;
+    } else {
+      msgs = await allStates('throw');
+      assert.equal(msgs[0].event.card.id, pick.id);
+    }
   }
+  assert.ok(deuxDone, 'a seat threw a card while holding its twin (Deuxième)');
 
   // Spectators never saw a hand or a private steal/give card.
   const specMsgs = spec.queue.filter((m) => m.type === 'spectator' && m.state);
@@ -863,7 +918,7 @@ function checkPrivacy(msg, humanCount) {
   assert.equal(specMsgs.some((m) => (m.chat || []).some((c) => c.private)), false, 'spectator history hides whispers');
 
   for (const c of [...clients, spec]) c.close();
-  console.log('PASS: 4-human online Ser9a steals, neighbour steal + throw, give, out-of-turn license, Deuxième');
+  console.log('PASS: 4-human online Ser9a steal limits, no out-of-turn throw, kick off, give, show-in-air, Deuxième');
   await sleep(250);
 }
 console.log('ALL ONLINE WS TESTS PASSED');

@@ -91,6 +91,8 @@ pub struct GameState {
     #[serde(default, skip_serializing)]
     pub ser9a_cheated: [bool; 4],
     #[serde(default)]
+    pub ser9a_out: [u32; 4],
+    #[serde(default)]
     pub kicked: [bool; 4],
     pub turn: usize,
     pub jarey_first: bool,
@@ -402,6 +404,7 @@ pub fn create_match_with(settings: MatchSettings, rng: &mut impl Rng) -> GameSta
         ser9a: settings.ser9a,
         ser9a_stole: None,
         ser9a_cheated: [false; 4],
+        ser9a_out: [0; 4],
         kicked: [false; 4],
         turn: dealer,
         jarey_first: true,
@@ -440,6 +443,7 @@ pub fn begin_round(m: &GameState, rng: &mut impl Rng) -> GameState {
     s.jarey_first = true;
     s.ser9a_stole = None;
     s.ser9a_cheated = [false; 4];
+    s.ser9a_out = [0; 4];
     s.kicked = [false; 4];
     s.drawn = false;
     s.farcha_laid = false;
@@ -863,7 +867,7 @@ pub fn throw_card(state: &GameState, seat: usize, card_id: u32) -> EResult<Throw
     if state.kicked[seat] {
         return Err(fail("kicked", "You have been kicked from this round."));
     }
-    if state.turn != seat && !(state.ser9a && state.ser9a_stole == Some(seat)) {
+    if state.turn != seat {
         return Err(fail("not_your_turn", "It is not your turn."));
     }
     let card = state.hands[seat]
@@ -907,9 +911,6 @@ pub fn throw_card(state: &GameState, seat: usize, card_id: u32) -> EResult<Throw
         s.farcha_laid = false;
         s.farcha_option = None;
     }
-    if s.ser9a_stole == Some(seat) {
-        s.ser9a_stole = None;
-    }
     if own_turn && s.jarey_first {
         s.jarey_first = false;
     }
@@ -944,18 +945,45 @@ pub fn pass_turn(state: &GameState) -> EResult<GameState> {
 
 // ---------- Ser9a mode (stealing mode) ----------
 //
-// Ser9a turns the table into a cheating table:
-//   - any seat may take the top card of el carta at any time (even out of
-//     turn); the hand grows 14 -> 15 -> 16,
-//   - any seat may take the latest thrown card at any time,
-//   - any seat may take a card from a neighbour (right or left seat),
-//   - a seat that stole from el carta may throw once at any time (license kept
-//     in `ser9a_stole` until that seat throws),
-//   - neighbours may hand cards to each other.
-// The normal turn order keeps running; these actions never move the turn.
+// Ser9a turns the table into a stealing table with clear limits:
+//   - on your own turn you may steal el carta, the thrown pile or a neighbour
+//     card INSTEAD of your normal draw (once per turn, never before El Jarey
+//     throws first, never after Farcha melds are laid),
+//   - out of turn you may steal at most ONE card per round (`ser9a_out`),
+//   - a steal never lets you throw out of turn: throwing is only on your turn,
+//   - neighbours may hand cards to each other at any time (hand caps apply).
+// The normal turn order keeps running; steals never move the turn.
 
 fn hand_full(s: &GameState, seat: usize) -> bool {
     s.hands[seat].len() >= ser9a_hand_max(s, seat)
+}
+
+fn ser9a_steal_block(state: &GameState, seat: usize) -> Result<(), EngineError> {
+    if state.turn == seat {
+        if state.jarey_first {
+            return Err(fail("jarey_throw_first", "El Jarey throws first."));
+        }
+        if state.farcha_laid {
+            return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
+        }
+        if state.drawn {
+            return Err(fail("already_drew", "You already drew or stole this turn."));
+        }
+        return Ok(());
+    }
+    if state.ser9a_out.get(seat).copied().unwrap_or(0) >= 1 {
+        return Err(fail("ser9a_limit", "You can steal only once out of turn each round."));
+    }
+    Ok(())
+}
+
+fn note_ser9a_steal(s: &mut GameState, seat: usize) {
+    if s.turn != seat {
+        let out = s.ser9a_out.get_mut(seat);
+        if let Some(n) = out {
+            *n = n.saturating_add(1);
+        }
+    }
 }
 
 pub fn is_neighbour(a: usize, b: usize) -> bool {
@@ -993,6 +1021,7 @@ pub fn ser9a_steal_deck(state: &GameState, seat: usize, rng: &mut impl Rng) -> E
     if state.kicked[seat] {
         return Err(fail("kicked", "You have been kicked from this round."));
     }
+    ser9a_steal_block(state, seat)?;
     if hand_full(state, seat) {
         return Err(fail("hand_full", &format!("That hand is full ({} cards).", ser9a_hand_max(state, seat))));
     }
@@ -1003,6 +1032,7 @@ pub fn ser9a_steal_deck(state: &GameState, seat: usize, rng: &mut impl Rng) -> E
     s.hands[seat].push(card.clone());
     s.ser9a_stole = Some(seat);
     s.ser9a_cheated[seat] = true;
+    note_ser9a_steal(&mut s, seat);
     apply_ser9a_turn_steal(&mut s, seat);
     Ok(Ser9aStealOut { state: s, card, reshuffled })
 }
@@ -1020,6 +1050,7 @@ pub fn ser9a_steal_pile(state: &GameState, seat: usize) -> EResult<Ser9aStealOut
     if state.kicked[seat] {
         return Err(fail("kicked", "You have been kicked from this round."));
     }
+    ser9a_steal_block(state, seat)?;
     if hand_full(state, seat) {
         return Err(fail("hand_full", &format!("That hand is full ({} cards).", ser9a_hand_max(state, seat))));
     }
@@ -1033,6 +1064,7 @@ pub fn ser9a_steal_pile(state: &GameState, seat: usize) -> EResult<Ser9aStealOut
     s.hands[seat].push(card.clone());
     s.deuxieme = false;
     s.ser9a_cheated[seat] = true;
+    note_ser9a_steal(&mut s, seat);
     apply_ser9a_turn_steal(&mut s, seat);
     Ok(Ser9aStealOut { state: s, card, reshuffled: false })
 }
@@ -1065,6 +1097,7 @@ pub fn ser9a_steal_neighbor(
     if state.kicked[victim] {
         return Err(fail("kicked", "That player has been kicked."));
     }
+    ser9a_steal_block(state, thief)?;
     if hand_full(state, thief) {
         return Err(fail("hand_full", &format!("That hand is full ({} cards).", ser9a_hand_max(state, thief))));
     }
@@ -1077,6 +1110,7 @@ pub fn ser9a_steal_neighbor(
     let card = s.hands[victim].remove(idx);
     s.hands[thief].push(card.clone());
     s.ser9a_cheated[thief] = true;
+    note_ser9a_steal(&mut s, thief);
     apply_ser9a_turn_steal(&mut s, thief);
     Ok(Ser9aNeighborOut { state: s, card, from: victim })
 }
@@ -1165,7 +1199,8 @@ pub fn ser9a_give_all(
     Ok(Ser9aGiveAllOut { state: s, cards: transfer, to })
 }
 
-// Strict turn enforcement: throwing is only allowed on your own turn, even in Ser9a mode.
+// Throwing is only allowed on your own turn, in Ser9a too. A steal never lets
+// you throw out of turn.
 pub fn ser9a_throw(state: &GameState, seat: usize, card_id: u32) -> EResult<ThrowOut> {
     if !state.ser9a {
         return Err(fail("not_ser9a", "Ser9a throws are only allowed in Ser9a mode."));
@@ -1179,12 +1214,8 @@ pub fn ser9a_throw(state: &GameState, seat: usize, card_id: u32) -> EResult<Thro
     if state.kicked[seat] {
         return Err(fail("kicked", "You have been kicked from this round."));
     }
-    // Out-of-turn throw needs the el-carta steal licence (ser9a_stole).
-    if state.turn != seat && state.ser9a_stole != Some(seat) {
-        return Err(fail(
-            "ser9a_throw",
-            "You can only throw out of turn after taking from el carta.",
-        ));
+    if state.turn != seat {
+        return Err(fail("not_your_turn", "It is not your turn."));
     }
     throw_card(state, seat, card_id)
 }

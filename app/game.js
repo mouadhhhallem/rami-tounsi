@@ -268,6 +268,7 @@ let chatMode = 'table'; // 'table' | 'direct'
 let ser9aTarget = 1; // current direct chat partner (1, 2, or 3)
 let ser9aBotTimer = null; // guards the single bot-steal chain
 let activeAsk = null; // private Ser9a card ask: { id, from, to, card: {r, s, j, code}, count, canGiveAll, ts }
+let airShow = null; // Ser9a card shown "in the air" between giver and asker (local seats): { from, to, card, cardId, askId, ts }
 let kickVotes = {}; // { [targetSeat]: number[] } voter seats per target this round
 let kickedSeats = new Set(); // seats kicked this round
 let cheatedSeats = new Set(); // local tracking of seats that stole/cheated this round
@@ -1613,6 +1614,26 @@ function ser9aMaxFor(seat = 0) {
   return 18;
 }
 
+// Mirrors the engine: on your turn a steal replaces your draw (once, not before
+// El Jarey's first throw, not after Farcha melds); out of turn you get one steal
+// per round. Returns { ok, why } for clear, predictable UI feedback.
+function ser9aStealStatus() {
+  if (!ser9aReady()) return { ok: false, why: 'Ser9a steals are not available now.' };
+  const maxH = ser9aMaxFor(0);
+  if (G.hands[0].length >= maxH) {
+    return { ok: false, why: `Your hand is full (${maxH} cards). Lay melds or throw.` };
+  }
+  if (G.turn === 0) {
+    if (G.jareyFirst) return { ok: false, why: 'El Jarey throws first. You can steal after that.' };
+    if (G.farchaLaid) return { ok: false, why: 'Throw your closing card to finish the Farcha.' };
+    if (G.drawn) return { ok: false, why: 'You already drew or stole this turn. Throw a card.' };
+    return { ok: true, why: 'Steal instead of drawing (one this turn).' };
+  }
+  const used = Array.isArray(G.ser9aOut) ? Number(G.ser9aOut[0]) || 0 : 0;
+  if (used >= 1) return { ok: false, why: 'You used your one out-of-turn steal this round.' };
+  return { ok: true, why: `One out-of-turn steal this round (${NAMES[G.turn]} is playing).` };
+}
+
 function showEjection({ targetSeat, name, wasCheating, remainingSeats }) {
   if (!ejectLayer) return;
   if (ejectTimer) {
@@ -1671,27 +1692,13 @@ function hideEjection() {
 
 function triggerVoteKick(targetSeat) {
   if (!G || paused || G.phase === 'dealing' || G.over) return;
-  if (onlineMode() && online.spectator) return;
+  // Vote-to-kick is for offline bot games only, never online.
+  if (onlineMode()) return;
   if (targetSeat < 1 || targetSeat > 3 || isSeatKicked(targetSeat)) return;
+  if (G.phase !== 'play' || G.jokerPlan || G.showResult) return;
   sound.voteAlarm();
-  if (onlineMode()) {
-    sendAction('vote_kick', { targetSeat });
-    return;
-  }
-  // Local/offline bot mode: 1st click opens 1/2 vote; 2nd click simulates 2nd player YES vote -> ejection!
-  const voters = Array.isArray(kickVotes[targetSeat]) ? [...kickVotes[targetSeat]] : [];
-  if (!voters.includes(0)) {
-    voters.push(0);
-    kickVotes[targetSeat] = voters;
-    toast(`Vote to kick ${NAMES[targetSeat]}: 1/2 — click again to confirm!`);
-    G.msg = `Vote to kick ${NAMES[targetSeat]} (1/2). Another vote will eject them.`;
-    render();
-    return;
-  }
-  // Simulated second vote in offline mode
-  const second = [1, 2, 3].find((s) => s !== targetSeat && !isSeatKicked(s)) ?? 2;
-  if (!voters.includes(second)) voters.push(second);
-  kickVotes[targetSeat] = voters;
+  // One click, one kick: you can never vote twice for the same player.
+  kickVotes[targetSeat] = [0];
   kickedSeats.add(targetSeat);
   if (Array.isArray(G.kicked)) G.kicked[targetSeat] = true;
   else {
@@ -1824,12 +1831,14 @@ function ser9aGiveAnim(fromSeat, toSeat, count = 1, card = null, fromPt = null, 
 
 function ser9aDeckSteal() {
   if (!ser9aReady()) return;
-  const maxH = ser9aMaxFor(0);
-  if (G.hands[0].length >= maxH) {
+  const st = ser9aStealStatus();
+  if (!st.ok) {
     sound.error();
-    toast(`Your hand is full (${maxH} cards max in Ser9a). Lay melds or throw.`);
+    toast(st.why);
+    render();
     return;
   }
+  const maxH = ser9aMaxFor(0);
   if (onlineMode()) {
     sendAction('ser9a-steal-deck');
     return;
@@ -1850,17 +1859,19 @@ function ser9aDeckSteal() {
 
 function ser9aPileSteal() {
   if (!ser9aReady()) return;
+  const st = ser9aStealStatus();
+  if (!st.ok) {
+    sound.error();
+    toast(st.why);
+    render();
+    return;
+  }
   if (!G.pile.length) {
     sound.error();
     toast('There is no thrown card to take.');
     return;
   }
   const maxH = ser9aMaxFor(0);
-  if (G.hands[0].length >= maxH) {
-    sound.error();
-    toast(`Your hand is full (${maxH} cards max in Ser9a). Lay melds or throw.`);
-    return;
-  }
   if (onlineMode()) {
     sendAction('ser9a-steal-pile');
     return;
@@ -1886,12 +1897,14 @@ function ser9aStealFrom(seat) {
     toast('You can only steal from the player on your right or left.');
     return;
   }
-  const maxH = ser9aMaxFor(0);
-  if (G.hands[0].length >= maxH) {
+  const st = ser9aStealStatus();
+  if (!st.ok) {
     sound.error();
-    toast(`Your hand is full (${maxH} cards max in Ser9a). Lay melds or throw.`);
+    toast(st.why);
+    render();
     return;
   }
+  const maxH = ser9aMaxFor(0);
   if (onlineMode()) {
     sendAction('ser9a-steal-neighbor', { from: seat });
     return;
@@ -2010,13 +2023,22 @@ function ser9aAskCard(toSeat, ref) {
     ser9aChat.push({
       from: toSeat,
       to: 0,
-      text: `Yes, I have ${matches.length}× ${card.code}.`,
+      text: `Yes, I have ${matches.length}× ${card.code}. Look!`,
       card,
       canGiveAll: true,
       askId: activeAsk.askId,
       channel: 'direct',
       private: true,
     });
+    // The bot lays the asked card in the air in front of you.
+    airShow = {
+      askId: activeAsk.askId,
+      from: toSeat,
+      to: 0,
+      card: { ...card },
+      cardId: matches[0].id,
+      ts: Date.now(),
+    };
   } else {
     ser9aChat.push({ from: toSeat, to: 0, text: `No, I don't have ${card.code}.`, card, channel: 'direct', private: true });
   }
@@ -2063,13 +2085,109 @@ function ser9aGiveAll(askObj = activeAsk) {
     pending = [];
     selected.clear();
     takeCacheState = null;
-    ser9aGiveAnim(giver, receiver, moved, card);
+    const fromAir = airShow && Number(airShow.cardId) === Number(matches[0].id) ? airPos(airShow.to) : null;
+    airShow = null;
+    ser9aGiveAnim(giver, receiver, moved, card, fromAir, null);
     ser9aChat.push({ from: giver, to: receiver, text: `Sent ${moved}× ${card.code}`, card, channel: 'direct', private: true });
     G.msg = `${NAMES[giver]} gave ${moved}× ${card.code} to ${NAMES[receiver]}.`;
   } else {
     sound.error();
     toast(`${NAMES[receiver]}'s hand is full (${maxR} max).`);
   }
+  activeAsk = null;
+  render();
+}
+
+// ---------- Ser9a "show the asked card in the air" ----------
+
+// Where the floating card hovers in front of each local seat (frame units).
+function airPos(seat) {
+  if (seat === 0) return { x: FW / 2, y: FH / 2 - 6 };
+  if (seat === 1) return { x: FW - 480, y: FH / 2 - 10 };
+  if (seat === 2) return { x: FW / 2, y: 304 };
+  return { x: 430, y: FH / 2 - 10 };
+}
+
+function airShowHTML() {
+  if (!G || !G.ser9a || !airShow) return '';
+  if (onlineMode() && online.spectator) return '';
+  if (airShow.from !== 0 && airShow.to !== 0) return '';
+  const card = normalizeAskCard(airShow.card);
+  if (!card) return '';
+  const pos = airPos(airShow.to);
+  const imAsker = airShow.to === 0;
+  const imOwner = airShow.from === 0;
+  const giverName = escapeHTML(NAMES[airShow.from] || 'Player');
+  const askerName = escapeHTML(NAMES[airShow.to] || 'Player');
+  const label = imAsker ? `${giverName} is showing you` : `Showing ${askerName}`;
+  return `<div class="air-show ${imAsker ? 'is-asker' : 'is-owner'}" style="left:${pos.x.toFixed(0)}px;top:${pos.y.toFixed(0)}px" role="status" aria-live="polite">
+    <div class="air-label">${label} <b>${escapeHTML(card.code)}</b></div>
+    <div class="air-card-wrap">
+      <div class="air-card c card3d${imOwner ? ' is-drag' : ''}"${imOwner ? ' data-drag="air"' : ''} style="${cardStyle(card, 92)}"${imOwner ? ' title="Drag back to your hand to take it back"' : ''}></div>
+    </div>
+    <div class="air-actions">
+      ${imAsker ? `<button type="button" class="air-btn accept" data-action="air-accept">Give it to me</button>
+        <button type="button" class="air-btn decline" data-action="air-decline">No thanks</button>` : ''}
+      ${imOwner ? `<button type="button" class="air-btn back" data-action="air-takeback">Take back</button>
+        <span class="air-wait">Waiting for ${askerName}…</span>` : ''}
+    </div>
+  </div>`;
+}
+
+// The target drags the asked card to the asker (or presses "Show card"): the
+// card hovers in the air in front of the asker. Only for a real ask.
+function showAskedCard(askerSeat, card) {
+  if (!G || !G.ser9a || !card || !activeAsk || !onlineMode()) return false;
+  if (activeAsk.role !== 'target' || activeAsk.from !== askerSeat) return false;
+  const want = normalizeAskCard(activeAsk.card);
+  if (!want || want.r !== card.r || want.s !== card.s) return false;
+  sendAction('ser9a_show', { askId: activeAsk.askId, to: askerSeat, cardId: card.id });
+  toast(`Showing ${cardName(card)} in the air…`);
+  return true;
+}
+
+// The asker takes the hovering card: the giver slides it over.
+function acceptAirShow() {
+  if (!airShow || !G || !G.ser9a) return;
+  if (onlineMode()) {
+    sendAction('ser9a_show_accept');
+    return;
+  }
+  const card = normalizeAskCard(airShow.card);
+  if (!card) {
+    airShow = null;
+    render();
+    return;
+  }
+  // Local game: the bot is the giver, you are the asker.
+  ser9aGiveAll({ askId: airShow.askId, role: 'asker', from: 0, to: airShow.from, card });
+}
+
+// The asker says no: the card flies back to the giver.
+function declineAirShow() {
+  if (!airShow) return;
+  if (onlineMode()) {
+    sendAction('ser9a_show_cancel');
+    return;
+  }
+  const show = airShow;
+  airShow = null;
+  activeAsk = null;
+  const card = normalizeAskCard(show.card);
+  if (card) ser9aFly(card, airPos(show.to), seatPos(show.from), 'neighbor');
+  sound.deselect();
+  toast('The card goes back to their hand.');
+  render();
+}
+
+// The giver drags the hovering card back (or presses "Take back").
+function takeBackAirShow() {
+  if (!airShow) return;
+  if (onlineMode()) {
+    sendAction('ser9a_show_cancel');
+    return;
+  }
+  airShow = null;
   activeAsk = null;
   render();
 }
@@ -2346,18 +2464,27 @@ function onPointerDown(e) {
   const el = e.target.closest('[data-drag]');
   if (!el) return;
   const kind = el.dataset.drag;
-  // Strict turn gating: hand cards can always be reordered/selected,
-  // but drawing from el carta is strictly gated to your own turn.
-  if (G.turn !== 0 && kind !== 'hand' && kind !== 'pending') {
+  // Strict turn gating: hand cards can always be reordered/selected, a shown
+  // card can be dragged back, and in Ser9a the deck is draggable for the one
+  // allowed steal. Drawing stays gated to your own turn.
+  const canStockSteal = kind === 'stock' && ser9aReady() && ser9aStealStatus().ok;
+  if (G.turn !== 0 && kind !== 'hand' && kind !== 'pending' && kind !== 'air' && !canStockSteal) {
     if (kind === 'stock') {
+      const st = ser9aReady() ? ser9aStealStatus() : null;
       sound.error();
-      toast(`Wait for your turn (${NAMES[G.turn]} is playing).`);
+      toast(st && st.why ? st.why : `Wait for your turn (${NAMES[G.turn]} is playing).`);
+      render();
     }
     return;
   }
   let card = null;
   let cards = [];
-  if (kind === 'stock') {
+  if (kind === 'air') {
+    if (!airShow || airShow.from !== 0) return;
+    card = normalizeAskCard(airShow.card);
+    if (!card) return;
+    cards = [card];
+  } else if (kind === 'stock') {
     card = G.stock[G.stock.length - 1] || null;
     // When el carta is empty, drawing shuffles the thrown pile into a new el
     // carta (engine draw), so the deck stays draggable as long as cards remain.
@@ -2380,7 +2507,7 @@ function onPointerDown(e) {
   const r = el.getBoundingClientRect();
   const fx = (e.clientX - r.left) / r.width;
   const fy = (e.clientY - r.top) / r.height;
-  const gw = kind === 'stock' ? W_STOCK : kind === 'pending' ? W_PEND : W_HAND;
+  const gw = kind === 'stock' ? W_STOCK : kind === 'pending' ? W_PEND : kind === 'air' ? 92 : W_HAND;
   const gh = gw * CARD_R;
   drag = {
     kind,
@@ -2439,18 +2566,32 @@ window.addEventListener('pointerup', (e) => {
   ghostEl.innerHTML = '';
   if (!G) return;
 
+  if (d.kind === 'air') {
+    const z = zoneAt(e.clientX, e.clientY);
+    const zname = z ? z.dataset.zone : null;
+    const f = toFrame(e.clientX, e.clientY);
+    const over = document.elementFromPoint(e.clientX, e.clientY);
+    const ownChip = over && over.closest ? over.closest('.chip[data-seat="0"]') : null;
+    if (zname === 'hand' || ownChip || (zname === null && f.y > FH - 260)) takeBackAirShow();
+    else render();
+    return;
+  }
+
   if (d.kind === 'stock') {
     const z = zoneAt(e.clientX, e.clientY);
     const zname = z ? z.dataset.zone : null;
     if (!d.moved || zname === 'hand') {
+      if (G.ser9a && ser9aReady()) {
+        ser9aDeckSteal();
+        return;
+      }
       if (!humanTurnReady()) {
         sound.error();
         toast(`Wait for your turn (${NAMES[G.turn]} is playing).`);
         render();
         return;
       }
-      if (G.ser9a && ser9aReady()) ser9aDeckSteal();
-      else humanDraw();
+      humanDraw();
     } else render();
     return;
   }
@@ -2477,11 +2618,15 @@ window.addEventListener('pointerup', (e) => {
 
   // Ser9a: give a card to the neighbour on your right or left by dropping it
   // on their name plate.
-  if (d.kind === 'hand' && ser9aReady() && d.cards.length === 1) {
+  if (d.kind === 'hand' && d.cards.length === 1 && G.ser9a) {
     const over = document.elementFromPoint(e.clientX, e.clientY);
     const seatEl = over && over.closest ? over.closest('.chip[data-seat]') : null;
     const seat = seatEl ? +seatEl.dataset.seat : null;
-    if (seat === 1 || seat === 3) {
+    // Dropping the asked card on the asker shows it in the air (not a give yet).
+    if (seat && seat !== 0 && showAskedCard(seat, d.card)) return;
+    const bannerEl = over && over.closest ? over.closest('.ser9a-ask-banner') : null;
+    if (bannerEl && activeAsk && showAskedCard(activeAsk.from, d.card)) return;
+    if (ser9aReady() && (seat === 1 || seat === 3)) {
       ser9aGive(seat, d.card);
       return;
     }
@@ -2663,17 +2808,19 @@ function chipHTML(i) {
   const maxH = G.ser9a ? ser9aMaxFor(i) : 0;
   const isJarey = G.dealer === i;
   const countCls = G.ser9a && n >= maxH ? 'at-max' : G.ser9a && n >= maxH - 1 ? 'near-max' : '';
-  const steal =
-    !kicked && G.ser9a && !(onlineMode() && online.spectator) && (i === 1 || i === 3) && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult
-      ? `<button class="steal-btn" data-action="ser9a-steal" data-seat="${i}" title="Steal a card from ${escapeHTML(NAMES[i])}" aria-label="Steal a card from ${escapeHTML(NAMES[i])}">✋</button>`
-      : '';
-  const votes = kickVoteCount(i);
-  const votedMe = hasMyKickVote(i);
-  const canKick = !kicked && !(onlineMode() && online.spectator) && playing && !G.over;
-  const kickBtn = canKick
-    ? `<button class="kick-btn ${votes > 0 ? 'has-vote' : ''} ${votedMe && onlineMode() ? 'voted-by-me' : ''}" data-action="vote-kick" data-seat="${i}" ${votedMe && onlineMode() ? 'disabled' : ''} title="${votes > 0 ? `Confirm kick vote (${votes}/2)` : `Vote to kick ${escapeHTML(NAMES[i])}`}" aria-label="Vote to kick ${escapeHTML(NAMES[i])} (${votes}/2)">${votes > 0 ? `Kick ${votes}/2` : 'Kick'}</button>`
+  const canSteal =
+    !kicked && G.ser9a && !(onlineMode() && online.spectator) && (i === 1 || i === 3) && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult;
+  const stealSt = canSteal ? ser9aStealStatus() : null;
+  const steal = canSteal
+    ? `<button class="steal-btn ${stealSt.ok ? '' : 'is-off'}" data-action="ser9a-steal" data-seat="${i}" title="${escapeHTML(stealSt.why)}" aria-label="Take a random card from ${escapeHTML(NAMES[i])}">Take</button>`
     : '';
-  return `<div class="chip ${cls} ${active && playing ? 'active' : ''} ${kicked ? 'kicked' : ''}" data-seat="${i}">
+  // Vote-to-kick exists in bot games only: one click, one kick, never twice.
+  const canKick = !kicked && !onlineMode() && playing && !G.over && !G.jokerPlan && !G.showResult;
+  const kickBtn = canKick
+    ? `<button class="kick-btn" data-action="vote-kick" data-seat="${i}" title="Kick ${escapeHTML(NAMES[i])} (bot games only)" aria-label="Kick ${escapeHTML(NAMES[i])}">Kick</button>`
+    : '';
+  const actions = kickBtn || steal ? `<div class="chip-actions">${kickBtn}${steal}</div>` : '';
+  return `<div class="chip ${cls} ${active && playing ? 'active' : ''} ${kicked ? 'kicked' : ''} ${actions ? 'has-actions' : ''}" data-seat="${i}">
     <div class="avatar">${escapeHTML((NAMES[i] || '?')[0])}</div>
     <div class="chip-txt">
       <div class="chip-name">${escapeHTML(NAMES[i])}${kicked ? '<span class="chip-kicked-tag">Out</span>' : ''}</div>
@@ -2682,8 +2829,7 @@ function chipHTML(i) {
         ${isJarey ? '<span class="jarey-pill">Jarey</span>' : ''}
       </div>
     </div>
-    ${kickBtn}
-    ${steal}
+    ${actions}
   </div>`;
 }
 
@@ -2725,8 +2871,8 @@ function fanHTML(seat) {
     seat === 2
       ? { px: FW / 2, py: 46, base: 0 }
       : seat === 3
-        ? { px: 54, py: FH / 2 - 30, base: -90 }
-        : { px: FW - 54, py: FH / 2 - 30, base: 90 };
+        ? { px: 54, py: FH / 2 + 46, base: -90 }
+        : { px: FW - 54, py: FH / 2 + 46, base: 90 };
   const d = 3.6;
   let out = '';
   for (let i = 0; i < n; i++) {
@@ -2835,7 +2981,8 @@ function meldslotsHTML() {
 }
 
 function handHTML() {
-  const vis = visibleHand();
+  // A card shown "in the air" is hidden from the giver's hand while it floats.
+  const vis = visibleHand().filter((c) => !(airShow && airShow.from === 0 && Number(airShow.cardId) === Number(c.id)));
   const n = vis.length;
   const h = W_HAND * CARD_R;
   const farcha = G.farchaOption && G.farchaOption.seat === 0 ? G.farchaOption : null;
@@ -3105,6 +3252,18 @@ function resultHTML() {
   </div>`;
 }
 
+// Small Ser9a rules card: hand cap, turn owner and whether a steal is ready.
+function ser9aBadgeHTML(myMax) {
+  const st = ser9aStealStatus();
+  const mine = G.turn === 0;
+  const state = st.ok ? (mine ? 'Steal = your draw' : 'Steal ready') : mine ? 'Draw or throw' : 'No steal now';
+  return `<div class="ser9a-badge ${st.ok ? 'can-steal' : ''}" title="${escapeHTML(st.why)}">
+    <b>Ser9a</b>
+    <span class="ser9a-badge-line">${myMax} max · ${escapeHTML(state)}</span>
+    <span class="ser9a-badge-line ser9a-why">${escapeHTML(st.why)}</span>
+  </div>`;
+}
+
 function ser9aAskBannerHTML() {
   if (!activeAsk || !G || !G.ser9a || (onlineMode() && online.spectator)) return '';
   const card = normalizeAskCard(activeAsk.card);
@@ -3126,10 +3285,12 @@ function ser9aAskBannerHTML() {
       <div class="ser9a-ask-title">${title}</div>
       <div class="ser9a-ask-sub">${sub}</div>
       <div class="ser9a-ask-actions">
+        ${isTarget && showGiveBtn && onlineMode() ? `<button type="button" class="btn-show-card" data-action="ask-show-card">Show card</button>` : ''}
         ${showGiveBtn && !onlineMode() ? `<button type="button" class="btn-give-all" data-action="ser9a-give-all">Give All (${escapeHTML(card.code)})</button>` : ''}
         ${showGiveBtn && onlineMode() && isTarget ? `<button type="button" class="btn-give-all" data-action="ser9a-give-all">Give All (${activeAsk.matchCount || 1})</button>` : ''}
         <button type="button" class="btn-ask-dismiss" data-action="ser9a-ask-dismiss">Close</button>
       </div>
+      ${isTarget ? '<div class="ser9a-ask-tip">Tip: drag the card to their name plate to show it in the air. Drag the floating card back to keep it.</div>' : ''}
     </div>
   </div>`;
 }
@@ -3217,13 +3378,14 @@ function gameHTML() {
     ${G.deuxieme && G.pile.length ? `<div class="deux-badge" role="status" aria-live="polite"><b>Deuxième</b><span>the thrown card is locked</span></div>` : ''}
     ${meldslotsHTML()}
     ${counterHTML()}
-    ${G.ser9a ? `<div class="ser9a-badge ${G.dealer === 0 ? 'cheating-max' : ''}" title="Ser9a stealing mode (max ${myMax} cards)"><b>Ser9a</b><span>${myMax} max · ${G.dealer === 0 ? 'Jarey' : 'Player'}</span></div>` : ''}
+    ${G.ser9a ? ser9aBadgeHTML(myMax) : ''}
     <div class="zone hand" data-zone="hand"></div>
     ${handHTML()}
     <div class="deck-stack ${deckDisabled ? 'is-disabled' : ''} ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${!myTurn && G.phase === 'play' ? 'Wait for your turn' : stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
     ${scoresHTML()}
     ${dualChatHTML()}
     ${ser9aAskBannerHTML()}
+    ${airShowHTML()}
     ${online.spectator ? `<div class="watchbar">Watching table ${escapeHTML(online.room?.code || '')} · <button class="watch-leave" data-action="online-leave">Leave</button></div>` : ''}
     ${G.phase === 'frich' && G.frich && !online.spectator ? frichHTML() : ''}
     ${G.jokerPlan ? jokerHTML() : ''}
@@ -3276,7 +3438,7 @@ const HELP_ROWS = [
   ],
   [
     'Ser9a mode',
-    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). Turns remain strictly gated for draw, take, throw, and meld. Use the Dual Chat dock (Table or Direct — no /name needed!) to ask any opponent for a card and use the private Give All button. Vote-to-Kick ejects a suspect at 2 YES votes with an Among Us style reveal.',
+    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). You throw only on your own turn — a steal never lets you throw out of turn. On your turn you may steal el carta, the thrown pile or a neighbour card instead of drawing (once, and not before El Jarey throws first). Out of turn you get one steal per round. Use the chat dock (Table or Direct, no /name) to ask a neighbour for a card: they can show it in the air — take it or send it back. Small chat and Give All stay private to the two players. Kick is for bot games only and needs one click.',
   ],
 ];
 
@@ -4143,8 +4305,37 @@ function handleOnlineMessage(msg) {
     render();
     return;
   }
+  if (msg.type === 'ser9a_show') {
+    const card = normalizeAskCard(msg.card);
+    if (!card) return;
+    airShow = {
+      from: msg.from,
+      to: msg.to,
+      card,
+      cardId: msg.cardId != null ? Number(msg.cardId) : null,
+      askId: msg.askId || '',
+      ts: msg.ts || Date.now(),
+    };
+    chatMode = 'direct';
+    ser9aTarget = msg.to === 0 ? msg.from : msg.to;
+    sound.whisper();
+    toast(msg.to === 0 ? `${msg.name || NAMES[msg.from] || 'Player'} is showing you ${card.code}.` : `Showing ${card.code} in the air…`);
+    render();
+    return;
+  }
+  if (msg.type === 'ser9a_show_cancel') {
+    if (airShow && airShow.from === msg.from && airShow.to === msg.to) {
+      const show = airShow;
+      airShow = null;
+      const card = normalizeAskCard(show.card);
+      if (card) ser9aFly(card, airPos(show.to), seatPos(show.from), 'neighbor');
+      render();
+    }
+    return;
+  }
   if (msg.type === 'ser9a_ask_resolved') {
     if (activeAsk && (!msg.askId || activeAsk.askId === msg.askId)) activeAsk = null;
+    if (airShow && (!msg.askId || !airShow.askId || airShow.askId === msg.askId)) airShow = null;
     const card = normalizeAskCard(msg.card);
     const label = card ? card.code : 'card';
     online.chat.push({
@@ -4162,7 +4353,13 @@ function handleOnlineMessage(msg) {
     return;
   }
   if (msg.type === 'ser9a_give_anim') {
-    ser9aGiveAnim(msg.from, msg.to, msg.count || 1);
+    // When a card was shown in the air, the give slides out of the air.
+    let fromPt = null;
+    if (airShow && airShow.from === msg.from && airShow.to === msg.to) {
+      fromPt = airPos(airShow.to);
+      airShow = null;
+    }
+    ser9aGiveAnim(msg.from, msg.to, msg.count || 1, null, fromPt, null);
     return;
   }
   if (msg.type === 'kick_vote_update') {
@@ -4180,6 +4377,7 @@ function handleOnlineMessage(msg) {
     const t = msg.targetSeat;
     if (typeof t === 'number' && t >= 0 && t < 4) {
       kickedSeats.add(t);
+      if (airShow && (airShow.from === t || airShow.to === t)) airShow = null;
       if (G) {
         if (!Array.isArray(G.kicked)) G.kicked = [false, false, false, false];
         G.kicked[t] = true;
@@ -4361,6 +4559,7 @@ function adoptOnlineState(msg) {
   if (freshDeal && s.round === 1) resetScoreHistory();
   if (freshDeal) {
     activeAsk = null;
+    airShow = null;
     kickVotes = {};
     kickedSeats = new Set();
   }
@@ -4719,6 +4918,7 @@ function scrollChat() {
 }
 
 function render() {
+  if (airShow && (!G || !G.ser9a || G.over || G.phase !== 'play')) airShow = null;
   const prevHand = captureHandState();
   const prevPending = capturePendingState();
   const chatFocus = captureChatInput();
@@ -4914,9 +5114,42 @@ document.addEventListener('click', (e) => {
     }
     return;
   }
+  if (a === 'air-accept') {
+    sound.click();
+    acceptAirShow();
+    return;
+  }
+  if (a === 'air-decline') {
+    sound.click();
+    declineAirShow();
+    return;
+  }
+  if (a === 'air-takeback') {
+    sound.click();
+    takeBackAirShow();
+    return;
+  }
+  if (a === 'ask-show-card') {
+    sound.click();
+    if (!activeAsk) return;
+    const card = normalizeAskCard(activeAsk.card);
+    if (!card) return;
+    if (!onlineMode()) {
+      toast('In bot games the bots show their own card.');
+      return;
+    }
+    const mine = (G && G.hands && G.hands[0] ? G.hands[0] : []).find((c) => !c.j && c.r === card.r && c.s === card.s);
+    if (!mine) {
+      toast(`You don't hold ${card.code}.`);
+      return;
+    }
+    sendAction('ser9a_show', { askId: activeAsk.askId, to: activeAsk.from, cardId: mine.id });
+    return;
+  }
   if (a === 'ser9a-ask-dismiss') {
     sound.click();
     activeAsk = null;
+    if (airShow) airShow = null;
     render();
     return;
   }

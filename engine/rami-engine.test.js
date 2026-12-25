@@ -1256,7 +1256,7 @@ test('adapter: frich vote happens every round and the opening score setting is u
   assert.equal(finishDealing(q.state).state.phase, 'play');
 });
 
-test('adapter: Ser9a mode steals from el carta, the pile and a neighbour; only a deck thief throws out of turn', () => {
+test('adapter: Ser9a steals once out of turn, once on your own turn as the draw, and never throws out of turn', () => {
   const hand = [tcard(0, 2), tcard(0, 3), tcard(0, 4)];
   const s = fakeState([hand, [tcard(1, 9), tcard(1, 10)], [tcard(2, 11)], [tcard(3, 12)]], {
     ser9a: true,
@@ -1271,27 +1271,43 @@ test('adapter: Ser9a mode steals from el carta, the pile and a neighbour; only a
   assert.equal(sd.card.id, 't-2-6');
   assert.equal(sd.state.hands[0].length, 4);
   assert.equal(sd.state.turn, 1);
-  assert.equal(sd.state.ser9aStole, 0);
-  const sd2 = ser9aStealDeck(sd.state, 0);
-  assert.equal(sd2.state.hands[0].length, 5, '15 becomes 16');
-  // latest thrown card can be taken any time, by any seat.
-  const sp = ser9aStealPile(sd2.state, 2);
+  assert.equal(sd.state.ser9aOut[0], 1);
+  // Out of turn you get one steal per round only: no more deck, pile or neighbour.
+  assert.equal(ser9aStealDeck(sd.state, 0).error.code, 'ser9a_limit');
+  assert.equal(ser9aStealPile(sd.state, 0).error.code, 'ser9a_limit');
+  assert.equal(ser9aStealNeighbor(sd.state, 0, 1).error.code, 'ser9a_limit');
+  // Another seat can still take the latest thrown card, once, out of turn.
+  const sp = ser9aStealPile(sd.state, 2);
   assert.equal(sp.ok, true);
   assert.equal(sp.card.id, 't-3-7');
   assert.equal(sp.state.hands[2].length, 2);
+  assert.equal(ser9aStealPile(sp.state, 2).error.code, 'ser9a_limit');
   // only a neighbour can be robbed (seats 1 and 3 for seat 0).
   assert.equal(ser9aStealNeighbor(s, 0, 2).error.code, 'not_neighbor');
   const sn = ser9aStealNeighbor(s, 0, 1, { rng: () => 0 });
   assert.equal(sn.ok, true);
   assert.equal(sn.state.hands[0].length, 4);
   assert.equal(sn.state.hands[1].length, 1);
-  // throw out of turn: refused without a deck steal, allowed after one.
-  assert.equal(ser9aThrow(s, 0, 't-0-2').error.code, 'ser9a_throw');
-  const th = ser9aThrow(sd2.state, 0, 't-0-2');
-  assert.equal(th.ok, true);
-  assert.equal(th.state.turn, 1, 'out-of-turn throw keeps the turn');
-  assert.equal(th.state.pile.at(-1).id, 't-0-2');
-  assert.equal(th.state.ser9aStole, null);
+  // throwing out of turn is always refused, even after a steal.
+  assert.equal(ser9aThrow(s, 0, 't-0-2').error.code, 'not_your_turn');
+  assert.equal(ser9aThrow(sd.state, 0, 't-0-2').error.code, 'not_your_turn');
+  assert.equal(throwCard(sd.state, 0, 't-0-2').error.code, 'not_your_turn');
+  // On your own turn one steal counts as the draw: a second one is refused.
+  const own = fakeState([hand, [tcard(1, 9)], [tcard(2, 11)], [tcard(3, 12)]], {
+    ser9a: true,
+    turn: 0,
+    drawn: false,
+    stock: [tcard(2, 5)],
+    pile: [tcard(3, 7)],
+  });
+  const os = ser9aStealDeck(own, 0);
+  assert.equal(os.ok, true);
+  assert.equal(os.state.drawn, true);
+  assert.equal(ser9aStealPile(os.state, 0).error.code, 'already_drew');
+  assert.equal(ser9aStealNeighbor(os.state, 0, 1).error.code, 'already_drew');
+  // El Jarey throws first: no steal before his first throw.
+  const jarey = fakeState([hand, [], [], []], { ser9a: true, turn: 0, jareyFirst: true, stock: [tcard(2, 5)] });
+  assert.equal(ser9aStealDeck(jarey, 0).error.code, 'jarey_throw_first');
   // giving a card only to a neighbour.
   assert.equal(ser9aGiveCard(s, 0, 2, 't-0-2').error.code, 'not_neighbor');
   const gv = ser9aGiveCard(s, 0, 3, 't-0-2');
@@ -1302,8 +1318,6 @@ test('adapter: Ser9a mode steals from el carta, the pile and a neighbour; only a
   const plain = fakeState([hand], {});
   assert.equal(ser9aStealDeck(plain, 0).error.code, 'not_ser9a');
   assert.equal(ser9aStealPile(plain, 0).error.code, 'not_ser9a');
-  // A neighbour steal never grants the out-of-turn throw license.
-  assert.equal(ser9aThrow(sn.state, 0, 't-0-2').error.code, 'ser9a_throw');
 });
 
 test('adapter: Ser9a steals on your own turn count as the draw, so you can throw or Farcha right away', () => {

@@ -101,6 +101,16 @@ fn arm_clock(g: &mut GameState, room: &Room) {
     arm_clock_secs(g, room.think_seconds);
 }
 
+// Can this seat steal right now? Own turn: only before the draw (counts as the
+// draw). Out of turn: one steal per round (`ser9a_out`).
+fn ser9a_steal_allowed(g: &GameState, seat: usize) -> bool {
+    if g.turn == seat {
+        !g.jarey_first && !g.farcha_laid && !g.drawn
+    } else {
+        g.ser9a_out.get(seat).copied().unwrap_or(0) == 0
+    }
+}
+
 // Any house bot with a legal Ser9a steal left? (Strict turn enforcement: no out-of-turn throws.)
 fn bot_ser9a_possible(room: &Room, g: &GameState) -> bool {
     if !g.ser9a || g.phase != "play" || g.over || g.joker_plan.is_some() {
@@ -110,7 +120,7 @@ fn bot_ser9a_possible(room: &Room, g: &GameState) -> bool {
         if !room.is_bot_seat(seat) || g.kicked[seat] {
             continue;
         }
-        if g.hands[seat].len() < ser9a_hand_max(g, seat) {
+        if ser9a_steal_allowed(g, seat) && g.hands[seat].len() < ser9a_hand_max(g, seat) {
             if !g.stock.is_empty() || !g.pile.is_empty() {
                 return true;
             }
@@ -209,7 +219,12 @@ fn bot_ser9a_action(room: &mut Room, rng: &mut impl Rng) -> Option<Value> {
     }
 
     let stealers: Vec<usize> = (0..4)
-        .filter(|s| room.is_bot_seat(*s) && !g.kicked[*s] && g.hands[*s].len() < ser9a_hand_max(&g, *s))
+        .filter(|s| {
+            room.is_bot_seat(*s)
+                && !g.kicked[*s]
+                && ser9a_steal_allowed(&g, *s)
+                && g.hands[*s].len() < ser9a_hand_max(&g, *s)
+        })
         .filter(|s| {
             let l = (*s + 3) % 4;
             let r = (*s + 1) % 4;
@@ -671,6 +686,56 @@ fn give_anim_outbox(room: &Room, from: usize, to: usize, count: usize, ts: u64) 
     out
 }
 
+// "Show the asked card in the air" goes only to the giver and the asker.
+fn ser9a_show_outbox(room: &Room, show: &CardShow) -> Vec<(Tx, String)> {
+    let mut out = Vec::new();
+    for viewer in [show.from, show.to] {
+        let Some(p) = room.seats.get(viewer).and_then(|s| s.as_ref()) else { continue };
+        if p.is_bot || !p.connected {
+            continue;
+        }
+        let Some(tx) = &p.tx else { continue };
+        out.push((
+            tx.clone(),
+            json!({
+                "type": "ser9a_show",
+                "from": local_seat(viewer, show.from),
+                "to": local_seat(viewer, show.to),
+                "card": card_ref_json(show.card.rank(), show.card.suit()),
+                "cardId": show.card.id,
+                "askId": show.ask_id,
+                "name": seat_label(room, show.from),
+                "toName": seat_label(room, show.to),
+                "ts": show.ts,
+            })
+            .to_string(),
+        ));
+    }
+    out
+}
+
+fn ser9a_show_cancel_outbox(room: &Room, from: usize, to: usize, ts: u64) -> Vec<(Tx, String)> {
+    let mut out = Vec::new();
+    for viewer in [from, to] {
+        let Some(p) = room.seats.get(viewer).and_then(|s| s.as_ref()) else { continue };
+        if p.is_bot || !p.connected {
+            continue;
+        }
+        let Some(tx) = &p.tx else { continue };
+        out.push((
+            tx.clone(),
+            json!({
+                "type": "ser9a_show_cancel",
+                "from": local_seat(viewer, from),
+                "to": local_seat(viewer, to),
+                "ts": ts,
+            })
+            .to_string(),
+        ));
+    }
+    out
+}
+
 fn emit_ser9a_ask(room: &mut Room, from: usize, to: usize, rank: u8, suit: u8) -> (PendingAsk, Vec<(Tx, String)>) {
     let ts = now_ms();
     let ask_id = format!("ask-{}", room.next_ask_id);
@@ -1097,6 +1162,7 @@ fn apply_action(
             room.frich_votes = [None; 4];
             room.kick_votes = Default::default();
             room.pending_asks.clear();
+            room.show = None;
             room.last_event = Some(json!({"kind": "nextRound"}));
             Ok(commit_state(room, true))
         }
@@ -1112,6 +1178,7 @@ fn apply_action(
             room.frich_votes = [None; 4];
             room.kick_votes = Default::default();
             room.pending_asks.clear();
+            room.show = None;
             room.last_event = Some(json!({"kind": "newMatch"}));
             Ok(commit_state(room, true))
         }
@@ -1309,6 +1376,165 @@ fn apply_action(
             let ts = now_ms();
             let mut commit = commit_state(room, true);
             commit.outbox.extend(give_anim_outbox(room, seat, to, 1, ts));
+            if let Some(show) = room.show.take() {
+                commit.outbox.extend(ser9a_show_cancel_outbox(room, show.from, show.to, ts));
+            }
+            Ok(commit)
+        }
+        "ser9a_show" | "ser9a-show" | "show_card" => {
+            if !room.ser9a || !g.ser9a {
+                return Err(err("not_ser9a", "Showing a card is only allowed in Ser9a mode."));
+            }
+            if g.phase != "play" || g.over {
+                return Err(err("not_playing", "The round is not in play."));
+            }
+            if g.kicked[seat] {
+                return Err(err("kicked", "You have been kicked from this round."));
+            }
+            let ask_id = msg
+                .get("askId")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let card_id = msg.get("cardId").and_then(|v| v.as_u64()).map(|v| v as u32);
+            let (to, rank, suit): (usize, u8, u8) = if !ask_id.is_empty() {
+                let ask = room
+                    .pending_asks
+                    .iter()
+                    .find(|a| a.id == ask_id && a.to == seat)
+                    .cloned()
+                    .ok_or_else(|| err("no_ask", "That card request is no longer active."))?;
+                (ask.from, ask.rank, ask.suit)
+            } else {
+                let local = msg
+                    .get("to")
+                    .or_else(|| msg.get("targetSeat"))
+                    .and_then(|v| v.as_u64())
+                    .ok_or_else(|| err("no_seat", "Choose the player to show the card to."))?
+                    as usize;
+                if local == 0 || local >= 4 {
+                    return Err(err("bad_seat", "Choose another player at the table."));
+                }
+                let (r, s) = parse_card_payload(msg)
+                    .ok_or_else(|| err("bad_card", "Specify a valid card (rank/suit or code)."))?;
+                ((seat + local) % 4, r, s)
+            };
+            if to == seat {
+                return Err(err("bad_seat", "Choose another player at the table."));
+            }
+            if g.kicked[to] {
+                return Err(err("kicked", "That player has been kicked."));
+            }
+            let card = match card_id {
+                Some(id) => g.hands[seat]
+                    .iter()
+                    .find(|c| c.id == id && !c.is_joker() && c.rank() == rank && c.suit() == suit)
+                    .cloned(),
+                None => g.hands[seat]
+                    .iter()
+                    .find(|c| !c.is_joker() && c.rank() == rank && c.suit() == suit)
+                    .cloned(),
+            }
+            .ok_or_else(|| err("not_in_hand", "You do not have that card."))?;
+            let ts = now_ms();
+            let previous = room.show.take();
+            room.show = Some(CardShow {
+                from: seat,
+                to,
+                card: card.clone(),
+                ask_id: ask_id.clone(),
+                ts,
+            });
+            let mut out = Vec::new();
+            if let Some(prev) = previous {
+                if prev.from != seat || prev.to != to {
+                    out.extend(ser9a_show_cancel_outbox(room, prev.from, prev.to, ts));
+                }
+            }
+            if let Some(show) = room.show.as_ref() {
+                out.extend(ser9a_show_outbox(room, show));
+            }
+            Ok(Commit { outbox: out, epoch: room.epoch, sched: None })
+        }
+        "ser9a_show_cancel" | "ser9a-show-cancel" | "ser9a-take-back" => {
+            let show = room
+                .show
+                .clone()
+                .ok_or_else(|| err("no_show", "No card is shown right now."))?;
+            if seat != show.from && seat != show.to {
+                return Err(err("not_allowed", "Only the two players in the request can do this."));
+            }
+            room.show = None;
+            let ts = now_ms();
+            let out = ser9a_show_cancel_outbox(room, show.from, show.to, ts);
+            Ok(Commit { outbox: out, epoch: room.epoch, sched: None })
+        }
+        "ser9a_show_accept" | "ser9a-show-accept" | "accept_show" => {
+            if !room.ser9a || !g.ser9a {
+                return Err(err("not_ser9a", "Showing a card is only allowed in Ser9a mode."));
+            }
+            if g.phase != "play" || g.over {
+                return Err(err("not_playing", "The round is not in play."));
+            }
+            let show = room
+                .show
+                .clone()
+                .ok_or_else(|| err("no_show", "No card is shown right now."))?;
+            if show.to != seat {
+                return Err(err("not_allowed", "Only the player who asked can take the card."));
+            }
+            let out_give = ser9a_give_all(&g, show.from, show.to, show.card.suit(), show.card.rank())?;
+            let count = out_give.cards.len();
+            let first_card = out_give.cards[0].clone();
+            let all_cards = out_give.cards.clone();
+            let mut next = out_give.state;
+            keep_or_arm(room, &g, &mut next, false);
+            room.game = Some(next);
+            room.show = None;
+            if !show.ask_id.is_empty() {
+                room.pending_asks.retain(|a| a.id != show.ask_id);
+            } else {
+                room.pending_asks.retain(|a| {
+                    !(a.from == show.to
+                        && a.to == show.from
+                        && a.suit == show.card.suit()
+                        && a.rank == show.card.rank())
+                });
+            }
+            let ts = now_ms();
+            room.last_event = Some(json!({
+                "kind": "ser9a-give",
+                "seat": show.from,
+                "from": show.from,
+                "to": show.to,
+                "count": count,
+                "card": first_card,
+                "cards": all_cards,
+            }));
+            let mut commit = commit_state(room, true);
+            commit.outbox.extend(give_anim_outbox(room, show.from, show.to, count, ts));
+            let card_json = card_ref_json(show.card.rank(), show.card.suit());
+            for viewer in [show.from, show.to] {
+                if let Some(pl) = room.seats.get(viewer).and_then(|x| x.as_ref()) {
+                    if !pl.is_bot && pl.connected {
+                        if let Some(tx) = &pl.tx {
+                            commit.outbox.push((
+                                tx.clone(),
+                                json!({
+                                    "type": "ser9a_ask_resolved",
+                                    "askId": show.ask_id,
+                                    "from": local_seat(viewer, show.from),
+                                    "to": local_seat(viewer, show.to),
+                                    "count": count,
+                                    "card": card_json,
+                                    "ts": ts,
+                                })
+                                .to_string(),
+                            ));
+                        }
+                    }
+                }
+            }
             Ok(commit)
         }
         "ser9a_ask" | "ser9a-ask" => {
@@ -1391,6 +1617,9 @@ fn apply_action(
             let mut commit = commit_state(room, true);
             // Fast 4-player broadcast animation (no card leaked).
             commit.outbox.extend(give_anim_outbox(room, seat, to, count, ts));
+            if let Some(show) = room.show.take() {
+                commit.outbox.extend(ser9a_show_cancel_outbox(room, show.from, show.to, ts));
+            }
             // Private resolution notification to asker and target only.
             let card_json = card_ref_json(rank, suit);
             for viewer in [seat, to] {
@@ -1417,6 +1646,12 @@ fn apply_action(
             Ok(commit)
         }
         "vote_kick" | "vote-kick" => {
+            // Vote-to-kick is only for offline games against the house bots.
+            return Err(err(
+                "kick_bots_only",
+                "Vote-to-kick is only in games against bots, not online.",
+            ));
+            #[allow(unreachable_code)]
             if g.phase != "play" || g.over {
                 return Err(err("not_playing", "You can only vote to kick during a round."));
             }
@@ -1454,6 +1689,7 @@ fn apply_action(
                     vlist.retain(|&v| v != target);
                 }
                 room.pending_asks.retain(|a| a.from != target && a.to != target);
+                room.show = None;
                 let remaining: Vec<usize> = (0..4).filter(|&s| !next.kicked[s]).collect();
                 if remaining.len() <= 1 {
                     let winner = remaining.first().copied().unwrap_or(0);
@@ -1705,6 +1941,7 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                                     room.frich_votes = [None; 4];
                                     room.kick_votes = Default::default();
                                     room.pending_asks.clear();
+                                    room.show = None;
                                     room.last_event = Some(json!({"kind": "start"}));
                                     let think_seconds = room.think_seconds;
                                     if let Some(game) = room.game.as_mut() {
@@ -1946,14 +2183,45 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                                         }
                                     }
                                 } else if let Some((r, s, label)) = parse_card_ref(&request) {
-                                    let has = g.hands[target]
+                                    let found = g.hands[target]
                                         .iter()
-                                        .any(|c| !c.is_joker() && c.rank() == r && c.suit() == s);
-                                    reply = if has {
-                                        format!("Yes, I have {label}. Send: give {label}")
+                                        .find(|c| !c.is_joker() && c.rank() == r && c.suit() == s)
+                                        .cloned();
+                                    if let Some(card) = found {
+                                        // The bot shows the asked card in the air in front of the asker.
+                                        let show_ts = now_ms();
+                                        room.show = Some(CardShow {
+                                            from: target,
+                                            to: seat,
+                                            card: card.clone(),
+                                            ask_id: String::new(),
+                                            ts: show_ts,
+                                        });
+                                        if let Some(pl) = room.seats.get(seat).and_then(|p| p.as_ref()) {
+                                            if !pl.is_bot && pl.connected {
+                                                if let Some(tx) = &pl.tx {
+                                                    out.push((
+                                                        tx.clone(),
+                                                        json!({
+                                                            "type": "ser9a_show",
+                                                            "from": local_seat(seat, target),
+                                                            "to": 0,
+                                                            "card": card_ref_json(r, s),
+                                                            "cardId": card.id,
+                                                            "askId": "",
+                                                            "name": bot_name,
+                                                            "toName": sender_name,
+                                                            "ts": show_ts,
+                                                        })
+                                                        .to_string(),
+                                                    ));
+                                                }
+                                            }
+                                        }
+                                        reply = format!("Yes, I have {label}. Look, here it is.");
                                     } else {
-                                        format!("No, I do not have {label}.")
-                                    };
+                                        reply = format!("No, I do not have {label}.");
+                                    }
                                 } else {
                                     reply = "Ok.".to_string();
                                 }

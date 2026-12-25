@@ -35,6 +35,18 @@ pub struct PendingAsk {
     pub ts: u64,
 }
 
+/// A card shown "in the air" between a Ser9a giver and the asker. Only those
+/// two seats receive the face; the card stays in the giver's hand until the
+/// asker accepts it (ser9a_show_accept) or it is taken back (ser9a_show_cancel).
+#[derive(Clone)]
+pub struct CardShow {
+    pub from: usize,
+    pub to: usize,
+    pub card: Card,
+    pub ask_id: String,
+    pub ts: u64,
+}
+
 pub struct Room {
     pub code: String,
     pub host_token: String,
@@ -50,6 +62,7 @@ pub struct Room {
     pub frich_votes: [Option<bool>; 4],
     pub kick_votes: [Vec<usize>; 4],
     pub pending_asks: Vec<PendingAsk>,
+    pub show: Option<CardShow>,
     pub next_ask_id: u64,
     pub epoch: u64,
     pub last_event: Option<Value>,
@@ -94,6 +107,7 @@ impl Room {
             frich_votes: [None; 4],
             kick_votes: Default::default(),
             pending_asks: Vec::new(),
+            show: None,
             next_ask_id: 1,
             epoch: 0,
             last_event: None,
@@ -210,6 +224,10 @@ fn rotate_state(g: &GameState, viewer: usize, _room: &Room, msg: &str) -> Value 
         if viewer < 4 && l == 0 { g.hands[viewer].clone() } else { Vec::new() }
     });
     s.ser9a_stole = g.ser9a_stole.map(loc);
+    s.ser9a_out = std::array::from_fn(|l| {
+        let a = if viewer < 4 { (viewer + l) % 4 } else { l };
+        g.ser9a_out[a]
+    });
     let kicked_rot: [bool; 4] = std::array::from_fn(|l| {
         let a = if viewer < 4 { (viewer + l) % 4 } else { l };
         g.kicked[a]

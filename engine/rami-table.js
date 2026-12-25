@@ -219,6 +219,7 @@ export function createMatch({
     ser9a: !!ser9a,
     ser9aStole: null,
     ser9aCheated: [false, false, false, false],
+    ser9aOut: [0, 0, 0, 0],
     kicked: [false, false, false, false],
     need,
     turn: dealer,
@@ -257,6 +258,7 @@ export function beginRound(match, { rng = Math.random } = {}) {
   s.jareyFirst = true;
   s.ser9aStole = null;
   s.ser9aCheated = [false, false, false, false];
+  s.ser9aOut = [0, 0, 0, 0];
   s.kicked = [false, false, false, false];
   s.drawn = false;
   s.farchaLaid = false;
@@ -611,7 +613,7 @@ export function centerPenalty(state, seat) {
 export function throwCard(state, seat, cardId) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (state.kicked?.[seat]) return fail('kicked', 'You have been kicked from this round.');
-  if (state.turn !== seat && !(state.ser9a && state.ser9aStole === seat)) return fail('not_your_turn', 'It is not your turn.');
+  if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
   const card = state.hands[seat].find((c) => c.id === cardId);
   if (!card) return fail('not_in_hand', 'That card is not in your hand.');
   if (card.j) return fail('joker_cannot_throw', 'A Joker cannot be thrown. Close with a normal card.');
@@ -642,7 +644,6 @@ export function throwCard(state, seat, cardId) {
     s.farchaLaid = false;
     s.farchaOption = null;
   }
-  if (s.ser9aStole === seat) s.ser9aStole = null;
   if (ownTurn && s.jareyFirst) s.jareyFirst = false;
   if (!rest.some((c) => !c.j)) {
     closeRound(s, seat);
@@ -671,15 +672,15 @@ export function passTurn(state, seat) {
 
 // ---------- Ser9a mode (stealing mode, local play) ----------
 //
-// Ser9a turns the table into a cheating table:
-//   - any seat may take the top card of el carta at any time (even out of
-//     turn); the hand grows 14 -> 15 -> 16,
-//   - any seat may take the latest thrown card at any time,
-//   - any seat may take a card from a neighbour (right or left seat),
-//   - a seat that stole from el carta may throw once at any time (license kept
-//     in `ser9aStole` until that seat throws),
-//   - neighbours may hand cards to each other.
-// The normal turn order keeps running; these actions never move the turn.
+// Ser9a turns the table into a stealing table with clear limits:
+//   - on your own turn you may steal el carta, the thrown pile or a neighbour
+//     card INSTEAD of your normal draw (once per turn, never before El Jarey
+//     throws first, never after Farcha melds are laid),
+//   - out of turn you may steal at most ONE card per round (el carta, the pile
+//     or a neighbour); `ser9aOut[seat]` counts it,
+//   - a steal never lets you throw out of turn: throwing is only on your turn,
+//   - neighbours may hand cards to each other at any time (hand caps apply).
+// The normal turn order keeps running; steals never move the turn.
 
 function handFull(seatState, seat) {
   return seatState.hands[seat].length >= ser9aHandMax(seatState, seat);
@@ -688,6 +689,28 @@ function handFull(seatState, seat) {
 function markCheated(s, seat) {
   if (!Array.isArray(s.ser9aCheated)) s.ser9aCheated = [false, false, false, false];
   s.ser9aCheated[seat] = true;
+}
+
+// One steal per opportunity: your own turn counts as your draw (once), and out
+// of turn you get one steal per round.
+function ser9aStealBlock(state, seat) {
+  if (state.turn === seat) {
+    if (state.jareyFirst) return fail('jarey_throw_first', 'El Jarey throws first.');
+    if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
+    if (state.drawn) return fail('already_drew', 'You already drew or stole this turn.');
+    return null;
+  }
+  if ((state.ser9aOut?.[seat] || 0) >= 1) {
+    return fail('ser9a_limit', 'You can steal only once out of turn each round.');
+  }
+  return null;
+}
+
+function noteSteal(s, seat) {
+  if (s.turn !== seat) {
+    if (!Array.isArray(s.ser9aOut)) s.ser9aOut = [0, 0, 0, 0];
+    s.ser9aOut[seat] = (s.ser9aOut[seat] || 0) + 1;
+  }
 }
 
 export function isPlayerCheating(state, seat) {
@@ -718,6 +741,8 @@ export function ser9aStealDeck(state, seat) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (!Number.isInteger(seat) || seat < 0 || seat >= SEATS) return fail('bad_seat', 'No such seat.');
   if (state.kicked?.[seat]) return fail('kicked', 'You have been kicked from this round.');
+  const block = ser9aStealBlock(state, seat);
+  if (block) return block;
   if (handFull(state, seat)) return fail('hand_full', `That hand is full (${ser9aHandMax(state, seat)} cards).`);
   const s = clone(state);
   const reshuffled = s.stock.length === 0 && s.pile.length > 0;
@@ -726,6 +751,7 @@ export function ser9aStealDeck(state, seat) {
   s.hands[seat].push(card);
   s.ser9aStole = seat;
   markCheated(s, seat);
+  noteSteal(s, seat);
   applySer9aTurnSteal(s, seat);
   return pass(s, { action: 'ser9a-steal-deck', card, seat, reshuffled });
 }
@@ -736,6 +762,8 @@ export function ser9aStealPile(state, seat) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (!Number.isInteger(seat) || seat < 0 || seat >= SEATS) return fail('bad_seat', 'No such seat.');
   if (state.kicked?.[seat]) return fail('kicked', 'You have been kicked from this round.');
+  const block = ser9aStealBlock(state, seat);
+  if (block) return block;
   if (handFull(state, seat)) return fail('hand_full', `That hand is full (${ser9aHandMax(state, seat)} cards).`);
   const card = state.pile[state.pile.length - 1];
   if (!card) return fail('no_discard', 'There is no thrown card to take.');
@@ -744,6 +772,7 @@ export function ser9aStealPile(state, seat) {
   s.hands[seat].push(card);
   s.deuxieme = false;
   markCheated(s, seat);
+  noteSteal(s, seat);
   applySer9aTurnSteal(s, seat);
   return pass(s, { action: 'ser9a-steal-pile', card, seat });
 }
@@ -758,6 +787,8 @@ export function ser9aStealNeighbor(state, thief, victim, { rng = Math.random } =
   if (thief === victim || !neighbour(thief, victim)) {
     return fail('not_neighbor', 'You can only take from the player on your right or your left.');
   }
+  const block = ser9aStealBlock(state, thief);
+  if (block) return block;
   if (handFull(state, thief)) return fail('hand_full', `That hand is full (${ser9aHandMax(state, thief)} cards).`);
   const hand = state.hands[victim] || [];
   if (!hand.length) return fail('no_cards', 'That player has no cards.');
@@ -766,6 +797,7 @@ export function ser9aStealNeighbor(state, thief, victim, { rng = Math.random } =
   const [card] = s.hands[victim].splice(idx, 1);
   s.hands[thief].push(card);
   markCheated(s, thief);
+  noteSteal(s, thief);
   applySer9aTurnSteal(s, thief);
   return pass(s, { action: 'ser9a-steal-neighbor', card, seat: thief, from: victim });
 }
@@ -812,13 +844,13 @@ export function ser9aGiveAll(state, fromSeat, toSeat, suit, rank) {
   return pass(s, { action: 'ser9a-give-all', cards: transfer, count: transfer.length, from: fromSeat, to: toSeat });
 }
 
-// Throwing is allowed on your own turn, or out of turn only for the seat that
-// stole from el carta (ser9aStole). A neighbour or pile steal gives no licence.
+// Throwing is only allowed on your own turn, in Ser9a too. A steal never lets
+// you throw out of turn.
 export function ser9aThrow(state, seat, cardId) {
   if (!state.ser9a) return fail('not_ser9a', 'Ser9a throws are only allowed in Ser9a mode.');
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (state.kicked?.[seat]) return fail('kicked', 'You have been kicked from this round.');
-  if (state.turn !== seat && state.ser9aStole !== seat) return fail('ser9a_throw', 'You can only throw out of turn after taking from el carta.');
+  if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
   return throwCard(state, seat, cardId);
 }
 

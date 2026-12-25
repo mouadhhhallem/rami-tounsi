@@ -36,6 +36,7 @@ fn base_state() -> GameState {
         ser9a: false,
         ser9a_stole: None,
         ser9a_cheated: [false; 4],
+        ser9a_out: [0; 4],
         kicked: [false; 4],
         turn: 0,
         jarey_first: false,
@@ -822,29 +823,37 @@ fn settings_shape_the_deal_and_frich_vote() {
 }
 
 #[test]
-fn ser9a_steals_grow_hands_and_license_out_of_turn_throws() {
+fn ser9a_steals_once_out_of_turn_once_on_turn_and_never_throws_out_of_turn() {
     let mut s = base_state();
     s.ser9a = true;
-    s.turn = 0;
+    s.turn = 2;
     s.stock = vec![c(3, 5), c(2, 9)];
     s.pile = vec![c(0, 4)];
     s.hands[0] = vec![c(0, 2), c(0, 3)];
     s.hands[1] = vec![c(1, 2), c(1, 3), c(1, 4)];
     let mut r = rng();
 
+    // Out of turn: one steal per round only.
     let d = ser9a_steal_deck(&s, 0, &mut r).unwrap();
     assert_eq!(d.card.id, c(2, 9).id);
     assert_eq!(d.state.hands[0].len(), 3);
-    assert_eq!(d.state.ser9a_stole, Some(0));
-    assert!(d.state.drawn, "stealing on your own turn counts as the draw");
+    assert_eq!(d.state.ser9a_out[0], 1);
+    assert_eq!(ser9a_steal_deck(&d.state, 0, &mut r).unwrap_err().code, "ser9a_limit");
+    assert_eq!(ser9a_steal_pile(&d.state, 0).unwrap_err().code, "ser9a_limit");
+    assert_eq!(ser9a_steal_neighbor(&d.state, 0, 1, &mut r).unwrap_err().code, "ser9a_limit");
+    // Out-of-turn throw is refused, even after a steal.
+    assert_eq!(ser9a_throw(&d.state, 0, c(0, 2).id).unwrap_err().code, "not_your_turn");
+    assert_eq!(throw_card(&d.state, 0, c(0, 2).id).unwrap_err().code, "not_your_turn");
+
     // 18-card cap (19 for El Jarey).
     let mut full = s.clone();
-    full.ser9a_stole = None;
     full.dealer = 0;
+    full.turn = 0;
     full.hands[0] = (0..19).map(|i| Card::normal(0, (i % 13 + 1) as u8, 900 + i)).collect();
     assert_eq!(ser9a_steal_deck(&full, 0, &mut r).unwrap_err().code, "hand_full");
     assert_eq!(draw(&full, 0, &mut r).unwrap_err().code, "hand_full");
 
+    // Another seat takes the pile once out of turn.
     let p = ser9a_steal_pile(&s, 2).unwrap();
     assert_eq!(p.card.id, c(0, 4).id);
     assert_eq!(p.state.hands[2].len(), 1);
@@ -861,20 +870,23 @@ fn ser9a_steals_grow_hands_and_license_out_of_turn_throws() {
     assert!(give.state.hands[1].iter().all(|x| x.id != c(1, 2).id));
     assert!(give.state.hands[2].iter().any(|x| x.id == c(1, 2).id));
 
-    // Out-of-turn throw needs the el-carta steal license.
+    // On your own turn a steal counts as the draw: one steal, then throw.
     let mut t = s.clone();
-    t.turn = 2;
-    t.hands[0] = vec![c(0, 7), c(0, 8)];
-    assert_eq!(ser9a_throw(&t, 0, c(0, 7).id).unwrap_err().code, "ser9a_throw");
-    t.ser9a_stole = Some(0);
-    let th = ser9a_throw(&t, 0, c(0, 7).id).unwrap();
+    t.turn = 0;
+    t.hands[0] = vec![c(0, 7), c(0, 8), c(0, 9)];
+    let os = ser9a_steal_neighbor(&t, 0, 1, &mut r).unwrap();
+    assert!(os.state.drawn, "stealing on your own turn counts as the draw");
+    assert_eq!(os.state.ser9a_out[0], 0, "own-turn steal is not an out-of-turn steal");
+    assert_eq!(ser9a_steal_pile(&os.state, 0).unwrap_err().code, "already_drew");
+    let th = throw_card(&os.state, 0, c(0, 7).id).unwrap();
     assert!(!th.closed);
-    assert_eq!(th.state.turn, 2);
-    assert_eq!(th.state.ser9a_stole, None);
+    assert_eq!(th.state.turn, 1);
     // Closing with the last normal card ends the round without a centre penalty.
-    t.hands[0] = vec![c(0, 7)];
-    t.ser9a_stole = Some(0);
-    let close = ser9a_throw(&t, 0, c(0, 7).id).unwrap();
+    let mut close_s = s.clone();
+    close_s.turn = 0;
+    close_s.drawn = true;
+    close_s.hands[0] = vec![c(0, 7)];
+    let close = ser9a_throw(&close_s, 0, c(0, 7).id).unwrap();
     assert!(close.closed);
     assert_eq!(close.state.winner, Some(0));
     assert_eq!(close.state.scores[0], 0);

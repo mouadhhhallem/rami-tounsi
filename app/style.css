@@ -1728,3 +1728,235 @@ body.portrait .rotate{display:flex}
     animation:none!important;
   }
 }
+
+/* ======================================================================
+   Clean, calm table UI pass (Jan 2026)
+   - Left column: you, reactions, Ser9a rules card, Khalti Zohra, chat, Rachma.
+   - Right column: counter, Am Salah/Sinek plate, ask card, controls.
+   - Nothing overlaps: one clear place for every panel.
+   ====================================================================== */
+
+.chip.you{left:14px;top:12px;width:252px}
+.reactbar{left:14px;top:78px;gap:8px}
+.react-btn{
+  width:34px;height:34px;border-radius:11px;
+  background:rgba(8,26,20,.82);border:1.5px solid rgba(240,201,120,.34);
+  box-shadow:0 4px 10px rgba(0,0,0,.35);
+}
+.ser9a-badge{
+  left:14px;top:122px;max-width:300px;padding:7px 12px 8px;
+  border-radius:14px;gap:2px;transform:none;
+  background:linear-gradient(170deg,rgba(122,34,26,.92),rgba(52,13,10,.95));
+  border:1.5px solid rgba(255,204,168,.5);
+}
+.ser9a-badge b{
+  font-family:"Alexandria",sans-serif;font-weight:800;font-size:12px;
+  letter-spacing:.08em;text-transform:uppercase;color:#ffe2cf;
+}
+.ser9a-badge-line{
+  font-family:"Alexandria",sans-serif;font-size:10px;font-weight:600;
+  letter-spacing:.01em;text-transform:none;color:#ffe9dc;line-height:1.35;
+}
+.ser9a-badge .ser9a-why{font-size:9.5px;font-weight:500;color:rgba(255,233,220,.78)}
+.ser9a-badge.can-steal{border-color:rgba(143,227,204,.75);box-shadow:0 8px 18px rgba(0,0,0,.45),0 0 16px rgba(92,224,168,.28)}
+.chip.seat3{left:14px;top:182px;width:252px}
+.chip.seat1{left:calc(var(--fw) - 266px);top:182px;width:252px}
+.chip.seat2{left:calc(var(--fw) / 2 - 160px);top:78px;width:320px}
+
+/* ---------- Player plates ---------- */
+.chip{
+  padding:8px 12px 8px 8px;gap:10px;border-radius:18px;
+  background:linear-gradient(165deg,rgba(18,58,46,.94),rgba(6,22,18,.97));
+  border:1.5px solid rgba(240,201,120,.34);
+  box-shadow:0 12px 26px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,244,214,.16);
+}
+.chip .avatar{
+  width:40px;height:40px;font-size:22px;
+  border:2px solid rgba(248,224,164,.85);
+}
+.chip-name{
+  font-family:"Alexandria",sans-serif;font-weight:700;font-size:15px;line-height:1.2;
+  letter-spacing:.01em;max-width:126px;overflow:hidden;text-overflow:ellipsis;
+}
+.chip.seat3 .chip-name,.chip.seat1 .chip-name{font-size:15px}
+.chip-meta{gap:6px;margin-top:3px}
+.chip-count{
+  font-size:10px;font-weight:700;letter-spacing:.02em;text-transform:none;
+  padding:2px 8px;border-radius:8px;
+}
+.jarey-pill{font-size:9px;padding:2px 7px;border-radius:8px;letter-spacing:.04em}
+.chip-kicked-tag{font-size:9px;padding:1px 6px;border-radius:8px}
+.kick-btn{
+  height:30px;padding:0 12px;border-radius:10px;font-size:10.5px;letter-spacing:.03em;
+  background:rgba(120,34,26,.62);border:1.5px solid rgba(255,154,134,.62);color:#ffd8cf;
+}
+.kick-btn:hover{background:rgba(164,44,32,.86);border-color:#ffab9a}
+.steal-btn{
+  height:30px;min-width:52px;padding:0 12px;border-radius:10px;
+  background:linear-gradient(180deg,#2f8f79,#1c5f50);
+  border:1.5px solid #8fe3cc;color:#f0fff9;
+  font-family:"Alexandria",sans-serif;font-size:10.5px;font-weight:800;letter-spacing:.03em;
+  display:inline-flex;align-items:center;justify-content:center;flex:none;
+}
+.steal-btn:hover{transform:none;filter:brightness(1.1)}
+.steal-btn.is-off{
+  background:rgba(0,0,0,.34);border-color:rgba(255,255,255,.2);
+  color:rgba(243,238,227,.62);filter:none;
+}
+.steal-btn.is-off:hover{filter:none}
+
+/* ---------- Chat dock ---------- */
+.chat.dual-chat{
+  left:14px;top:250px;width:284px;height:214px;padding:10px;gap:7px;
+  border-radius:18px;
+  background:linear-gradient(180deg,rgba(12,38,32,.95),rgba(5,18,15,.97));
+  border:1.5px solid rgba(240,201,120,.34);
+  box-shadow:0 16px 32px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,244,214,.14);
+}
+.chat-modes{gap:6px}
+.chat-mode-btn{
+  min-height:30px;padding:0 8px;border-radius:10px;font-size:11.5px;font-weight:700;
+  background:rgba(255,255,255,.06);border:1.5px solid rgba(240,201,120,.22);
+  color:rgba(243,238,227,.82);
+}
+.chat-mode-btn.is-on{
+  background:linear-gradient(180deg,#f3cd7c,#d59e38);color:#1a2228;border-color:#fae4ae;
+}
+.direct-pills{gap:5px}
+.direct-pill{
+  min-height:28px;padding:0 8px;border-radius:10px;font-size:10.5px;font-weight:700;
+  background:rgba(255,255,255,.06);border:1.5px solid rgba(240,201,120,.24);
+  color:rgba(243,238,227,.86);
+}
+.direct-pill.is-on{background:linear-gradient(180deg,#3d9e8a,#23695b);border-color:#88e0cc;color:#f3fff9}
+.chat-log{gap:6px}
+.chat-line{font-size:11.5px;line-height:1.45}
+.chat-line b{color:#f2d998}
+.chat-empty{font-size:10.5px;line-height:1.4}
+.chat-form{gap:6px}
+.chat-form input{
+  height:34px;padding:0 10px;border-radius:10px;font-size:12px;
+  border:1.5px solid rgba(240,201,120,.3);background:rgba(0,0,0,.32);
+}
+.chat-send{width:34px;height:34px;border-radius:10px;font-size:14px}
+.chat-line.is-direct{border-radius:10px;padding:4px 7px}
+.chat-ask-chip{border-radius:8px;padding:3px 7px 3px 4px}
+.chat-give-btn{min-height:28px;padding:0 10px;border-radius:9px;font-size:10.5px}
+
+/* ---------- Rachma score panel (same glass, calm and clear) ---------- */
+.scores-paper{
+  left:14px;top:calc(var(--fh) - 176px);width:284px;transform:none;
+  padding:10px 14px 12px;border-radius:18px;
+  background:linear-gradient(180deg,rgba(12,38,32,.95),rgba(5,18,15,.97));
+  border:1.5px solid rgba(240,201,120,.34);color:#f3f7ef;
+  box-shadow:0 16px 32px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,244,214,.14);
+  font-family:"Alexandria",sans-serif;font-size:11.5px;font-weight:600;line-height:1.65;
+}
+.scores-head{border-bottom:1.5px solid rgba(240,201,120,.28);margin-bottom:6px;padding-bottom:4px}
+.scores-paper h3{font-family:"Alexandria",sans-serif;font-weight:800;font-size:12px;letter-spacing:.09em;text-transform:uppercase;color:#ffe6aa}
+.scores-paper h3 small{font-size:9px;color:rgba(243,238,227,.6);letter-spacing:.04em}
+.scores-paper .row.active{color:#ffe08a}
+.scores-paper .row em{color:#ffd27a;font-size:10px}
+.score-arrow{
+  width:26px;height:26px;border-radius:9px;border:1.5px solid rgba(240,201,120,.3);
+  background:rgba(255,255,255,.06);color:#f3d896;
+}
+.scores-paper .row.kicked > span:first-child{color:rgba(243,238,227,.55);text-decoration-color:#ff8f7a}
+
+/* ---------- Ser9a ask banner: right column, under the counter ---------- */
+.ser9a-ask-banner{
+  left:auto;right:16px;top:256px;bottom:auto;transform:none;z-index:48;
+  width:304px;max-width:304px;padding:12px 14px 12px 12px;gap:12px;align-items:flex-start;
+  border-radius:18px;border:1.5px solid rgba(248,216,138,.72);
+  background:linear-gradient(170deg,rgba(14,48,38,.96),rgba(6,22,18,.98));
+  box-shadow:0 18px 36px rgba(0,0,0,.6),0 0 22px rgba(240,201,120,.22);
+  animation:askPop2 .24s var(--ease) both;
+}
+@keyframes askPop2{from{opacity:0;transform:translateY(10px) scale(.96)}to{opacity:1;transform:none}}
+.ser9a-ask-title{font-size:12px;font-weight:700;color:#ffe6aa;line-height:1.3}
+.ser9a-ask-sub{font-size:11px;color:rgba(243,238,227,.84);line-height:1.35}
+.ser9a-ask-actions{gap:8px;flex-wrap:wrap;margin-top:4px}
+.ser9a-ask-tip{font-size:9.5px;line-height:1.35;color:rgba(243,238,227,.62)}
+.btn-give-all,.btn-show-card{
+  min-height:32px;padding:0 14px;border-radius:10px;
+  font-family:"Alexandria",sans-serif;font-size:11px;font-weight:800;letter-spacing:.02em;
+}
+.btn-give-all{background:linear-gradient(180deg,#5ce0a8,#249466);border:1.5px solid #b9fce0;color:#062317}
+.btn-show-card{
+  background:linear-gradient(180deg,#3d9e8a,#23695b);border:1.5px solid #88e0cc;color:#f3fff9;
+  box-shadow:0 3px 10px rgba(0,0,0,.4);
+}
+.btn-show-card:hover{filter:brightness(1.08)}
+.btn-show-card:active{transform:scale(.96)}
+.btn-ask-dismiss{
+  min-height:32px;padding:0 12px;border-radius:10px;font-size:10.5px;font-weight:700;
+  background:rgba(255,255,255,.08);border:1.5px solid rgba(255,255,255,.22);color:#e8dfd0;
+}
+
+/* ---------- Card shown in the air ---------- */
+.air-show{
+  position:absolute;z-index:52;width:250px;transform:translate(-50%,-50%);
+  display:flex;flex-direction:column;align-items:center;gap:7px;
+  pointer-events:none;animation:airPop .22s var(--ease) both;
+}
+@keyframes airPop{from{opacity:0;transform:translate(-50%,-50%) scale(.9)}to{opacity:1;transform:translate(-50%,-50%) scale(1)}}
+.air-label{
+  pointer-events:auto;padding:5px 12px;border-radius:999px;
+  background:rgba(6,22,18,.92);border:1.5px solid rgba(248,224,164,.65);
+  font-family:"Alexandria",sans-serif;font-size:10.5px;font-weight:700;color:#fff3d6;
+  box-shadow:0 6px 16px rgba(0,0,0,.5);white-space:nowrap;
+}
+.air-label b{color:#ffe08a}
+.air-card-wrap{
+  pointer-events:auto;position:relative;padding:4px;border-radius:12px;
+  background:radial-gradient(circle at 50% 50%,rgba(248,224,164,.28),transparent 70%);
+}
+.air-card{
+  border-radius:8px;
+  box-shadow:0 0 0 2px rgba(248,224,164,.9),0 0 26px rgba(248,224,164,.55),0 18px 30px rgba(0,0,0,.6);
+  animation:airBob 2.1s ease-in-out infinite alternate;
+}
+.air-card.is-drag{cursor:grab}
+@keyframes airBob{from{transform:translateY(-4px) rotate(-1.5deg)}to{transform:translateY(4px) rotate(1.5deg)}}
+.air-actions{
+  pointer-events:auto;display:flex;gap:7px;align-items:center;justify-content:center;flex-wrap:wrap;
+}
+.air-btn{
+  min-height:34px;padding:0 14px;border-radius:11px;
+  font-family:"Alexandria",sans-serif;font-size:11.5px;font-weight:800;letter-spacing:.02em;
+  box-shadow:0 6px 14px rgba(0,0,0,.45);
+}
+.air-btn.accept{background:linear-gradient(180deg,#5ce0a8,#249466);border:1.5px solid #b9fce0;color:#062317}
+.air-btn.decline{background:rgba(20,26,24,.9);border:1.5px solid rgba(255,255,255,.28);color:#f0e9dc}
+.air-btn.back{background:linear-gradient(180deg,#f3cd7c,#d59e38);border:1.5px solid #fae4ae;color:#1a2228}
+.air-btn:hover{filter:brightness(1.08)}
+.air-btn:active{transform:scale(.96)}
+.air-wait{font-family:"Alexandria",sans-serif;font-size:10px;font-weight:600;color:rgba(243,238,227,.78)}
+
+/* ---------- Small polish: controls, timer ---------- */
+.table-controls .sndbtn{width:40px;height:40px;border-radius:12px}
+.table-controls .tbtn{min-height:40px;padding:0 14px;border-radius:12px;font-size:11.5px;font-weight:700}
+
+@media (prefers-reduced-motion: reduce){
+  .air-show,.air-card,.ser9a-ask-banner{animation:none!important}
+}
+
+
+/* ---------- Seat plates with action row (Take / Kick): wrap, never overflow ---------- */
+.chip{flex-wrap:wrap;row-gap:7px}
+.chip-txt{flex:1 1 auto;min-width:0}
+.chip-actions{
+  flex:1 0 100%;display:flex;align-items:center;justify-content:flex-end;gap:8px;
+}
+.chip-actions:empty{display:none}
+.chip.seat2 .chip-txt{max-width:none}
+.chip.seat3{top:184px}
+.chip.seat1{top:184px}
+.ser9a-badge{top:120px}
+.chat.dual-chat{top:288px}
+.ser9a-ask-banner{top:290px}
+
+.steal-btn{position:static;right:auto;top:auto;flex:none}
+
+.ser9a-badge{top:116px}
+.air-show{width:240px}
