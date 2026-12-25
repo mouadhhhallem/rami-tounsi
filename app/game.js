@@ -2871,8 +2871,8 @@ function fanHTML(seat) {
     seat === 2
       ? { px: FW / 2, py: 46, base: 0 }
       : seat === 3
-        ? { px: 54, py: FH / 2 + 46, base: -90 }
-        : { px: FW - 54, py: FH / 2 + 46, base: 90 };
+        ? { px: 54, py: FH / 2 + 64, base: -90 }
+        : { px: FW - 54, py: FH / 2 + 64, base: 90 };
   const d = 3.6;
   let out = '';
   for (let i = 0; i < n; i++) {

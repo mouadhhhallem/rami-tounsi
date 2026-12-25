@@ -1960,3 +1960,14 @@ body.portrait .rotate{display:flex}
 
 .ser9a-badge{top:116px}
 .air-show{width:240px}
+
+/* ---------- Seat melds stay visible beside the side panels ---------- */
+.meldzone{z-index:20}
+.meldzone.owner2{left:calc(var(--fw) / 2 - 410px);top:146px;width:820px;height:130px}
+.meldzone.owner2 .meld-list{top:0;flex-flow:row nowrap;justify-content:center;gap:12px}
+.chip.seat2.has-actions{width:400px;left:calc(var(--fw) / 2 - 200px);flex-wrap:nowrap}
+.chip.seat2.has-actions .chip-actions{flex:0 0 auto;margin-left:auto}
+.chip.seat2.has-actions .chip-txt{flex:1 1 auto}
+.meldzone.seat-left,.meldzone.seat-right{top:calc(var(--fh) / 2 - 190px);width:292px;height:230px}
+.meldzone.seat-left{left:314px}
+.meldzone.seat-right{left:calc(var(--fw) - 616px)}
