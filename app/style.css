@@ -1971,3 +1971,6 @@ body.portrait .rotate{display:flex}
 .meldzone.seat-left,.meldzone.seat-right{top:calc(var(--fh) / 2 - 190px);width:292px;height:230px}
 .meldzone.seat-left{left:314px}
 .meldzone.seat-right{left:calc(var(--fw) - 616px)}
+
+/* ---------- Keep the hand fan clear of the Rachma panel and table buttons ---------- */
+.zone.hand{left:calc((var(--fw) - 870px) / 2 + 49px);width:870px}

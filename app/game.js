@@ -218,8 +218,9 @@ function layout() {
   L = { s, ox: 0, oy: 0, vw, vh };
   FW = vw / s;
   FH = vh / s;
-  HAND_CX = FW / 2;
-  HAND_MAX_W = Math.min(940, FW - 460);
+  // Keep the fan clear of the Rachma panel on the left and the buttons on the right.
+  HAND_CX = FW / 2 + 49;
+  HAND_MAX_W = Math.min(870, FW - 560);
   HAND_BASE = FH - 196;
   DECK = { x: FW - 82, y: FH - 232 };
   PILE = { x: FW / 2, y: FH / 2 - 26 };
@@ -2898,9 +2899,10 @@ function fanHTML(seat) {
     seat === 2
       ? { px: FW / 2, py: 46, base: 0 }
       : seat === 3
-        ? { px: 54, py: FH / 2 + 64, base: -90 }
-        : { px: FW - 54, py: FH / 2 + 64, base: 90 };
-  const d = 3.6;
+        ? { px: 54, py: FH / 2 + 165, base: -90 }
+        : { px: FW - 54, py: FH / 2 + 62, base: 90 };
+  // A tight fan fits in the clear band between the side panels for up to 19 cards.
+  const d = 1.5;
   let out = '';
   for (let i = 0; i < n; i++) {
     const k = i - (n - 1) / 2;
