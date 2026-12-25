@@ -932,12 +932,12 @@ body.portrait .rotate{display:flex}
 /* ---------- motion ---------- */
 
 @keyframes menu-card{
-  from{opacity:0;transform:translateY(54px) rotate(calc(var(--rot) * .3)) scale(.9)}
-  to{opacity:1;transform:translateY(0) rotate(var(--rot)) scale(1)}
+  from{transform:translateY(54px) rotate(calc(var(--rot) * .3)) scale(.9)}
+  to{transform:translateY(0) rotate(var(--rot)) scale(1)}
 }
 @keyframes door-rise{
-  from{opacity:0;transform:translateY(24px) scale(.975)}
-  to{opacity:1;transform:translateY(0) scale(1)}
+  from{transform:translateY(24px) scale(.975)}
+  to{transform:translateY(0) scale(1)}
 }
 @keyframes menu-sway{
   from{transform:rotate(-1.8deg)}
@@ -948,8 +948,8 @@ body.portrait .rotate{display:flex}
   to{opacity:1;transform:translateY(0) scale(1)}
 }
 @keyframes doorItem{
-  from{opacity:0;transform:translateY(8px)}
-  to{opacity:1;transform:none}
+  from{transform:translateY(8px)}
+  to{transform:none}
 }
 @keyframes audioIn{
   from{opacity:0;transform:translate(-50%,calc(-50% + 16px)) scale(.96)}

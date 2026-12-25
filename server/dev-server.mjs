@@ -36,7 +36,10 @@ http
         res.end('Not found');
         return;
       }
-      res.writeHead(200, { 'Content-Type': types[path.extname(file).toLowerCase()] || 'application/octet-stream' });
+      res.writeHead(200, {
+        'Content-Type': types[path.extname(file).toLowerCase()] || 'application/octet-stream',
+        'Cache-Control': 'no-store',
+      });
       res.end(data);
     });
   })
