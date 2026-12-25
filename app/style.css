@@ -1974,3 +1974,57 @@ body.portrait .rotate{display:flex}
 
 /* ---------- Keep the hand fan clear of the Rachma panel and table buttons ---------- */
 .zone.hand{left:calc((var(--fw) - 870px) / 2 + 49px);width:870px}
+
+/* ---------- Frosted glass panels (things stay readable over the felt) ---------- */
+.chip,
+.counter,
+.ser9a-badge,
+.chat.dual-chat,
+.scores-paper,
+.ser9a-ask-banner{
+  -webkit-backdrop-filter:blur(22px) saturate(165%);
+  backdrop-filter:blur(22px) saturate(165%);
+  border:1px solid rgba(255,255,255,.22);
+  border-top-color:rgba(255,244,214,.42);
+}
+.chip{
+  background:linear-gradient(160deg,rgba(255,255,255,.16) 0%,rgba(22,64,50,.44) 34%,rgba(8,28,22,.62) 100%);
+  box-shadow:0 16px 34px rgba(0,0,0,.46),inset 0 1px 0 rgba(255,255,255,.32),inset 0 -1px 0 rgba(0,0,0,.28);
+}
+.counter{
+  background:linear-gradient(160deg,rgba(255,255,255,.15) 0%,rgba(22,64,50,.42) 36%,rgba(8,28,22,.6) 100%);
+  box-shadow:0 14px 30px rgba(0,0,0,.44),inset 0 1px 0 rgba(255,255,255,.3);
+}
+.ser9a-badge{
+  background:linear-gradient(160deg,rgba(255,255,255,.14) 0%,rgba(70,30,22,.46) 40%,rgba(22,10,8,.62) 100%);
+}
+.chat.dual-chat{
+  background:linear-gradient(165deg,rgba(255,255,255,.15) 0%,rgba(22,64,50,.42) 30%,rgba(8,26,21,.62) 100%);
+  box-shadow:0 20px 42px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.3),inset 0 -1px 0 rgba(0,0,0,.3);
+}
+.scores-paper{
+  background:linear-gradient(165deg,rgba(255,255,255,.15) 0%,rgba(22,64,50,.42) 30%,rgba(8,26,21,.62) 100%);
+  border-color:rgba(255,255,255,.22);
+  border-top-color:rgba(255,244,214,.42);
+  box-shadow:0 20px 42px rgba(0,0,0,.48),inset 0 1px 0 rgba(255,255,255,.3),inset 0 -1px 0 rgba(0,0,0,.3);
+  color:#f3f7ef;
+}
+.ser9a-ask-banner{
+  background:linear-gradient(165deg,rgba(255,255,255,.16) 0%,rgba(24,70,54,.46) 32%,rgba(8,28,22,.64) 100%);
+  box-shadow:0 20px 42px rgba(0,0,0,.5),0 0 22px rgba(240,201,120,.18),inset 0 1px 0 rgba(255,255,255,.3);
+}
+.air-label,
+.table-controls .sndbtn,
+.table-controls .tbtn{
+  -webkit-backdrop-filter:blur(18px) saturate(160%);
+  backdrop-filter:blur(18px) saturate(160%);
+  background:linear-gradient(160deg,rgba(255,255,255,.16),rgba(8,28,22,.6));
+  border:1px solid rgba(255,255,255,.24);
+  border-top-color:rgba(255,244,214,.44);
+  color:#fff3d6;
+}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .chip,.counter,.ser9a-badge,.chat.dual-chat,.scores-paper,.ser9a-ask-banner{
+    background-color:rgba(8,28,22,.86);
+  }
+}

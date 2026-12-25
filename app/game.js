@@ -228,7 +228,9 @@ function layout() {
   root.style.setProperty('--s', s);
   root.style.setProperty('--fw', FW + 'px');
   root.style.setProperty('--fh', FH + 'px');
-  document.body.classList.toggle('portrait', vw < 700 || vh > vw);
+  // Only block real phone portrait screens. Wider windows (even a bit taller
+  // than wide) still get the scaled table so nobody is stuck on the rotate screen.
+  document.body.classList.toggle('portrait', vw < 560 && vh > vw);
   if (drag) {
     drag = null;
     root.classList.remove('dragging-cards');
