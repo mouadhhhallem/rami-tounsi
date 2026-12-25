@@ -1173,6 +1173,12 @@ pub fn ser9a_give_all(
     if from >= SEATS || to >= SEATS || from == to {
         return Err(fail("bad_seat", "Invalid target seat."));
     }
+    if !is_neighbour(from, to) {
+        return Err(fail(
+            "not_neighbor",
+            "You can only give cards to the player on your right or your left.",
+        ));
+    }
     if state.kicked[from] || state.kicked[to] {
         return Err(fail("kicked", "A kicked player cannot exchange cards."));
     }

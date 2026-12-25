@@ -29,7 +29,6 @@ import {
   ser9aStealPile,
   ser9aStealNeighbor,
   ser9aGiveCard,
-  ser9aThrow,
 } from '../engine/rami-table.js';
 import { cardFaceCssUri, isFaceArt } from '../assets/cardface.js';
 import { sound } from './sound.js';
@@ -1035,12 +1034,6 @@ function finishThrowUI(res, p, from, flash, power = 1) {
   G.hidePile = res.card.id;
   G.flash = '';
   animThrow(p, res.card, from, power);
-  // Ser9a out-of-turn throw: the turn does not move, so do not re-arm the clock.
-  if (res.action === 'ser9a-throw' && res.state.turn !== p && !res.closed) {
-    G.msg = flash || G.msg;
-    render();
-    return;
-  }
   if (res.closed) {
     // Let the closing card land on the pile before the result card appears.
     const g = G;
@@ -1696,6 +1689,15 @@ function triggerVoteKick(targetSeat) {
   if (onlineMode()) return;
   if (targetSeat < 1 || targetSeat > 3 || isSeatKicked(targetSeat)) return;
   if (G.phase !== 'play' || G.jokerPlan || G.showResult) return;
+  // Keep at least one opponent at the table: kicking the last bot would leave
+  // the human playing alone with no turn order.
+  const remainingSeats = [0, 1, 2, 3].filter((s) => s !== targetSeat && !isSeatKicked(s));
+  if (remainingSeats.length <= 1) {
+    sound.error();
+    toast("You can't kick the last opponent.");
+    render();
+    return;
+  }
   sound.voteAlarm();
   // One click, one kick: you can never vote twice for the same player.
   kickVotes[targetSeat] = [0];
@@ -1706,7 +1708,8 @@ function triggerVoteKick(targetSeat) {
     for (const s of kickedSeats) G.kicked[s] = true;
   }
   const wasCheating = cheatedSeats.has(targetSeat) || (G.ser9a && G.ser9aStole === targetSeat);
-  const remainingSeats = [0, 1, 2, 3].filter((s) => s !== targetSeat && !isSeatKicked(s));
+  if (activeAsk && (activeAsk.from === targetSeat || activeAsk.to === targetSeat)) activeAsk = null;
+  if (airShow && (airShow.from === targetSeat || airShow.to === targetSeat)) airShow = null;
   showEjection({ targetSeat, name: NAMES[targetSeat], wasCheating, remainingSeats });
   if (G.turn === targetSeat) {
     const r = passTurnIntent(G);
@@ -1726,9 +1729,15 @@ function ser9aReady() {
   return !!(G && G.ser9a && !paused && G.phase === 'play' && !G.over && !G.jokerPlan && !G.showResult);
 }
 
-// Out-of-turn throw is strictly disabled per security/turn-gating rules.
+// Throws are own-turn only: a steal never unlocks an out-of-turn throw.
 function ser9aThrowReady() {
   return false;
+}
+
+// Local seats are relative to the viewer: 1 = right, 3 = left, 2 = opposite.
+function neighbourSeat(a, b) {
+  if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || a >= 4 || b < 0 || b >= 4) return false;
+  return (a + 1) % 4 === b || (a + 3) % 4 === b;
 }
 
 // Subtle fast steal flight for deck/pile/neighbor steals.
@@ -1969,7 +1978,7 @@ function normalizeAskCard(raw) {
   const r = Number(raw.r ?? raw.rank) || 0;
   const s = raw.s != null ? Number(raw.s) : (raw.suit != null ? Number(raw.suit) : -1);
   if (r < 1 || r > 13 || s < 0 || s > 3) return null;
-  const code = raw.code || raw.label || `${RANK_LABEL[r]}${SUIT_SYMBOL[s]}`;
+  const code = raw.label || raw.code || `${RANK_LABEL[r]}${SUIT_SYMBOL[s]}`;
   return { r, s, j: 0, code, label: code };
 }
 
@@ -1998,7 +2007,13 @@ function ser9aNeighborGive(target, card) {
 }
 
 function ser9aAskCard(toSeat, ref) {
-  if (!G || !G.ser9a || !ref || isSeatKicked(toSeat)) return;
+  if (!G || !G.ser9a || !ref) return;
+  if (!neighbourSeat(0, toSeat) || isSeatKicked(toSeat)) {
+    sound.error();
+    toast('In Ser9a you can only ask the player on your right or your left.');
+    render();
+    return;
+  }
   const card = normalizeAskCard(ref);
   if (!card) return;
   if (onlineMode()) {
@@ -2064,6 +2079,13 @@ function ser9aGiveAll(askObj = activeAsk) {
   // Local mode: transfer all matching cards between target and asker (works both directions)
   const giver = askObj.role === 'target' ? 0 : askObj.to;
   const receiver = askObj.role === 'target' ? askObj.from : 0;
+  if (!neighbourSeat(giver, receiver)) {
+    sound.error();
+    toast('You can only give cards to the player on your right or your left.');
+    activeAsk = null;
+    render();
+    return;
+  }
   const matches = (G.hands[giver] || []).filter((c) => !c.j && c.r === card.r && c.s === card.s);
   if (!matches.length) {
     toast(`No ${card.code} left to give.`);
@@ -2218,21 +2240,26 @@ function sendDualChat(text) {
     render();
     return;
   }
-  // Direct chat mode (no /name required!)
+  // Direct chat mode (no /name required!). In Ser9a it is neighbour-only.
+  const directSeats = G && G.ser9a ? [1, 3] : [1, 2, 3];
   let target = ser9aTarget;
-  if (target < 1 || target > 3 || isSeatKicked(target)) {
-    target = [1, 2, 3].find((s) => !isSeatKicked(s)) || 1;
-    ser9aTarget = target;
+  if (!directSeats.includes(target) || isSeatKicked(target)) {
+    target = directSeats.find((s) => !isSeatKicked(s));
   }
+  if (!target) {
+    sound.error();
+    toast(G && G.ser9a ? 'In Ser9a you can only chat privately with your right or left neighbour.' : 'No player is available for a direct message.');
+    render();
+    return;
+  }
+  ser9aTarget = target;
   if (onlineMode()) {
     if (!online.ws || online.ws.readyState !== WebSocket.OPEN) return;
     try {
+      // The server turns a card mention into a private Ser9a ask (or a bot reply)
+      // exactly once, so the client must not send a second ser9a_ask action here.
       online.ws.send(JSON.stringify({ type: 'chat', channel: 'direct', to: target, text: body }));
     } catch {}
-    const ref = G && G.ser9a ? parseCardRef(body) : null;
-    if (ref) {
-      sendAction('ser9a_ask', { to: target, card: { s: ref.s, r: ref.r } });
-    }
     clear();
     render();
     return;
@@ -3298,8 +3325,9 @@ function ser9aAskBannerHTML() {
 // Unified Dual-Mode Chat Dock: Table Chat (all 4) + Direct Chat (pick player pill, NO /name).
 function dualChatHTML() {
   if (onlineMode() && online.spectator && chatMode === 'direct') chatMode = 'table';
-  if (ser9aTarget < 1 || ser9aTarget > 3 || isSeatKicked(ser9aTarget)) {
-    ser9aTarget = [1, 2, 3].find((s) => !isSeatKicked(s)) || 1;
+  const directSeats = G && G.ser9a ? [1, 3] : [1, 2, 3];
+  if (!directSeats.includes(ser9aTarget) || isSeatKicked(ser9aTarget)) {
+    ser9aTarget = directSeats.find((s) => !isSeatKicked(s)) || directSeats[0];
   }
   const canDirect = !(onlineMode() && online.spectator);
   const modesHTML = `<div class="chat-modes" role="tablist" aria-label="Chat channel">
@@ -3312,9 +3340,9 @@ function dualChatHTML() {
   let placeholder = 'Message all 4 players…';
 
   if (chatMode === 'direct' && canDirect) {
-    pillsHTML = `<div class="direct-pills">${[1, 2, 3].map((s) => {
+    pillsHTML = `<div class="direct-pills">${directSeats.map((s) => {
       const k = isSeatKicked(s);
-      return `<button type="button" class="direct-pill ${ser9aTarget === s ? 'is-on' : ''} ${k ? 'is-kicked' : ''}" data-action="direct-target" data-seat="${s}" title="Direct chat with ${escapeHTML(NAMES[s])}">${escapeHTML(NAMES[s])}</button>`;
+      return `<button type="button" class="direct-pill ${ser9aTarget === s ? 'is-on' : ''} ${k ? 'is-kicked' : ''}" data-action="direct-target" data-seat="${s}" title="Direct chat with ${escapeHTML(NAMES[s])}${G && G.ser9a ? ' (neighbour)' : ''}">${escapeHTML(NAMES[s])}</button>`;
     }).join('')}</div>`;
     const src = onlineMode()
       ? online.chat.filter((m) => m.private || m.channel === 'direct').map((m) => ({
@@ -3406,7 +3434,7 @@ const HELP_ROWS = [
   ],
   [
     'Draw to 15 first',
-    'You can only throw, lay melds or close with Farcha when your hand holds 15 cards. With 14 cards, draw from el carta (or take the latest thrown card when it lets you open or close) before you play. El Jarey throws first without drawing.',
+    'On an ordinary turn you draw before throwing, laying melds or closing with Farcha, so you play from 15 cards (El Jarey throws first without drawing). Take the latest thrown card instead only when it lets you open Man3a or close Farcha. In Ser9a, a full 18/19-card hand plays without drawing and an own-turn steal counts as the draw.',
   ],
   [
     'Melds and Jokers',
@@ -3438,7 +3466,7 @@ const HELP_ROWS = [
   ],
   [
     'Ser9a mode',
-    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). You throw only on your own turn — a steal never lets you throw out of turn. On your turn you may steal el carta, the thrown pile or a neighbour card instead of drawing (once, and not before El Jarey throws first). Out of turn you get one steal per round. Use the chat dock (Table or Direct, no /name) to ask a neighbour for a card: they can show it in the air — take it or send it back. Small chat and Give All stay private to the two players. Kick is for bot games only and needs one click.',
+    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). You throw only on your own turn — a steal never lets you throw out of turn. On your turn you may steal el carta, the thrown pile or a neighbour card instead of drawing (once, and not before El Jarey throws first), then lay, throw or close Farcha right away. Out of turn you get one steal per round. Use the chat dock (Table or Direct, no /name) to chat privately with your right or left neighbour and ask for a card: they can show it in the air — take it or send it back. Small chat and Give All stay private to the two players. Kick is for bot games only and needs one click.',
   ],
 ];
 
@@ -3511,8 +3539,8 @@ function settingsHTML(onlineHost = false) {
       <input class="set-slider" type="range" min="30" max="150" step="1" value="${need}" data-setting="man3a" style="--fill:${fill(need, 30, 150)}" aria-label="Man3a opening score">
       <p class="set-hint">Score needed for the first Man3a. Every next Man3a is that value + 1. Drag the slider or scroll it with the mouse wheel.</p>
     </div>
-    ${toggle('frichEveryRound', 'Frich vote every round', 'All four “yes” cancels the deal in every round, not only round 1.', SETTINGS.frichEveryRound)}
-    ${toggle('ser9a', 'Ser9a stealing mode', 'Hand limit 18 (normal) / 19 (Jarey), Dual Direct Chat with card asks & private Give All, plus Vote-to-Kick.', SETTINGS.ser9a)}
+    ${toggle('frichEveryRound', 'Frich vote every round', 'All four “yes” cancels the deal in every round. Turn off to start every deal straight away.', SETTINGS.frichEveryRound)}
+    ${toggle('ser9a', 'Ser9a stealing mode', 'Hand limit 18 (normal) / 19 (Jarey), private neighbour chat with card asks & Give All, and one-click Vote-to-Kick in bot games.', SETTINGS.ser9a)}
     <p class="set-note">${onlineHost ? 'Changes update this online room for everyone before the deal.' : 'Changes apply to the next local match (you against Sinek, Am Salah and Khalti Zohra). Online tables use the room settings set by the host.'}</p>
   </div>`;
 }
@@ -3631,7 +3659,7 @@ function waitingPanelHTML() {
       <button class="m-btn brass" data-action="online-start">Start the match</button>
       <p class="door-note">${humans >= 4 ? 'Four seats full — every seat plays.' : 'Empty seats are taken by the house bots (Sinek, Am Salah, Khalti Zohra) when you start.'}</p>`;
   } else {
-    const roomNote = `Target ${r.goal} · Man3a ${r.man3a ?? 71} · ${r.thinkSeconds ?? 45}s turns${r.frichEveryRound === false ? ' · Frich round 1 only' : ' · Frich every round'}${r.ser9a ? ' · Ser9a stealing mode' : ''}`;
+    const roomNote = `Target ${r.goal} · Man3a ${r.man3a ?? 71} · ${r.thinkSeconds ?? 45}s turns${r.frichEveryRound === false ? ' · No frich vote' : ' · Frich every round'}${r.ser9a ? ' · Ser9a stealing mode' : ''}`;
     actions = `<p class="door-note">You are seated. Waiting for the host to start the match — ${escapeHTML(roomNote)}.</p>`;
   }
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
@@ -3966,7 +3994,16 @@ function ensureUrlRoom(code) {
 // WebSocket endpoint for online rooms. By default the Rust server that serves
 // this page also answers /ws. On static hosting (GitHub Pages) set wsUrl in
 // app/config.js to the deployed Rust server, e.g. "wss://dar-rami.onrender.com".
+function isLocalDevHost() {
+  const h = location.hostname;
+  return h === 'localhost' || h === '127.0.0.1' || h === '[::1]' || h === '::1';
+}
+
 function configuredWsUrl() {
+  // Local pages always talk to the server on the same origin (the Rust server
+  // when using `npm run server`), even though config.js points static hosting
+  // (GitHub Pages) at the deployed Render server.
+  if (isLocalDevHost()) return '';
   return String((window.RAMI_CONFIG && window.RAMI_CONFIG.wsUrl) || '').trim();
 }
 
@@ -4267,6 +4304,8 @@ function handleOnlineMessage(msg) {
     return;
   }
   if (msg.type === 'ser9a_ask') {
+    // Asking replies with `ser9a_ask` only (no state broadcast): release the action lock.
+    online.busy = false;
     const card = normalizeAskCard(msg.card);
     activeAsk = {
       askId: msg.askId,
@@ -4306,6 +4345,9 @@ function handleOnlineMessage(msg) {
     return;
   }
   if (msg.type === 'ser9a_show') {
+    // Showing a card has no state broadcast; clear the sender's action lock here
+    // so the giver and asker can still take it back / accept it / play on.
+    online.busy = false;
     const card = normalizeAskCard(msg.card);
     if (!card) return;
     airShow = {
@@ -4324,6 +4366,8 @@ function handleOnlineMessage(msg) {
     return;
   }
   if (msg.type === 'ser9a_show_cancel') {
+    // Cancelling a shown card also has no state broadcast: release the action lock.
+    online.busy = false;
     if (airShow && airShow.from === msg.from && airShow.to === msg.to) {
       const show = airShow;
       airShow = null;
@@ -5098,9 +5142,16 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (a === 'direct-target') {
+    const seat = +el.dataset.seat;
+    if (G && G.ser9a && !neighbourSeat(0, seat)) {
+      sound.error();
+      toast('In Ser9a you can only chat privately with your right or left neighbour.');
+      return;
+    }
+    if (isSeatKicked(seat)) return;
     sound.click();
     chatMode = 'direct';
-    ser9aTarget = +el.dataset.seat;
+    ser9aTarget = seat;
     render();
     return;
   }
@@ -5148,8 +5199,20 @@ document.addEventListener('click', (e) => {
   }
   if (a === 'ser9a-ask-dismiss') {
     sound.click();
+    if (airShow) {
+      if (onlineMode()) {
+        // Tell the server to take the shown card back (the cancel broadcast
+        // clears the floating card and flies it home).
+        sendAction('ser9a_show_cancel');
+        activeAsk = null;
+        render();
+        return;
+      }
+      activeAsk = null;
+      declineAirShow();
+      return;
+    }
     activeAsk = null;
-    if (airShow) airShow = null;
     render();
     return;
   }

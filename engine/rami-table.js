@@ -828,6 +828,9 @@ export function ser9aGiveAll(state, fromSeat, toSeat, suit, rank) {
   if (!Number.isInteger(fromSeat) || fromSeat < 0 || fromSeat >= SEATS || !Number.isInteger(toSeat) || toSeat < 0 || toSeat >= SEATS || fromSeat === toSeat) {
     return fail('bad_seat', 'Invalid target seat.');
   }
+  if (!neighbour(fromSeat, toSeat)) {
+    return fail('not_neighbor', 'You can only give cards to the player on your right or your left.');
+  }
   if (state.kicked?.[fromSeat] || state.kicked?.[toSeat]) return fail('kicked', 'A kicked player cannot exchange cards.');
   const cap = ser9aHandMax(state, toSeat);
   const avail = Math.max(0, cap - state.hands[toSeat].length);

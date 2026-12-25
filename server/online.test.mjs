@@ -653,6 +653,14 @@ function checkPrivacy(msg, humanCount) {
   assert.equal(w1.seat, 3);
   assert.equal(w1.to, 0);
   assert.equal(w1.name, 'H0');
+  const [askW0, askW1] = await Promise.all([
+    clients[0].waitFor((m) => m.type === 'ser9a_ask' && m.role === 'asker', 3000, '4h whisper ask sender'),
+    clients[1].waitFor((m) => m.type === 'ser9a_ask' && m.role === 'target', 3000, '4h whisper ask target'),
+  ]);
+  assert.equal(askW0.askId, askW1.askId);
+  assert.equal(askW0.card.label, 'A♥');
+  assert.equal(askW0.card.r, 1);
+  assert.equal(askW0.card.s, 0);
   await sleep(120);
   for (const i of [2, 3]) {
     assert.equal(clients[i].queue.filter((m) => m.type === 'chat' && m.private).length, 0, 'other seats do not receive whisper');
@@ -806,16 +814,34 @@ function checkPrivacy(msg, humanCount) {
   clients[U].action('ser9a-give', { to: 2, cardId: msgs[U].state.hands[0].find((c) => !c.j).id });
   const giveNotN = await clients[U].waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, 'give opposite');
   assert.equal(giveNotN.code, 'not_neighbor');
+  const giveAllCard = cur[U].state.hands[0].find((c) => !c.j);
+  clients[U].action('give_all', { to: 2, card: { s: giveAllCard.s, r: giveAllCard.r } });
+  const giveAllNotN = await clients[U].waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, 'give_all opposite');
+  assert.equal(giveAllNotN.code, 'not_neighbor');
 
   // Show the asked card in the air: target shows, asker declines, then accepts.
   const askerP = T;
   const giverQ = J;
   const shownCard = cur[giverQ].state.hands[0].find((c) => !c.j);
-  clients[askerP].action('ser9a_ask', { to: loc(askerP, giverQ), card: { s: shownCard.s, r: shownCard.r } });
+  // Ask/give/show are neighbour-only in Ser9a, including direct actions.
+  clients[askerP].action('ser9a_ask', { to: 2, card: { s: shownCard.s, r: shownCard.r } });
+  const askNotN = await clients[askerP].waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, 'ask opposite');
+  assert.equal(askNotN.code, 'not_neighbor');
+  clients[giverQ].action('ser9a_show', { to: 2, card: { s: shownCard.s, r: shownCard.r }, cardId: shownCard.id });
+  const showNotN = await clients[giverQ].waitFor((m) => m.type === 'error' && m.code === 'not_neighbor', 3000, 'show opposite');
+  assert.equal(showNotN.code, 'not_neighbor');
+  // A card question typed in direct chat produces exactly ONE private ask.
+  const suitChars = ['♥', '♦', '♣', '♠'];
+  const rankChars = { 1: 'A', 11: 'J', 12: 'Q', 13: 'K' };
+  const askText = `do you have ${rankChars[shownCard.r] || shownCard.r}${suitChars[shownCard.s]}`;
+  clients[askerP].send({ type: 'chat', channel: 'direct', to: loc(askerP, giverQ), text: askText });
   const [askP, askQ] = await Promise.all([
     clients[askerP].waitFor((m) => m.type === 'ser9a_ask' && m.role === 'asker', 3000, 'ask seen by asker'),
     clients[giverQ].waitFor((m) => m.type === 'ser9a_ask' && m.role === 'target', 3000, 'ask seen by target'),
   ]);
+  await sleep(120);
+  assert.equal(clients[askerP].queue.filter((m) => m.type === 'ser9a_ask').length, 0, 'asker receives one ask only');
+  assert.equal(clients[giverQ].queue.filter((m) => m.type === 'ser9a_ask').length, 0, 'target receives one ask only');
   assert.ok(askQ.canGiveAll, 'the target holds the asked card');
   assert.equal(askP.canGiveAll, false);
   clients[giverQ].action('ser9a_show', { askId: askQ.askId, to: loc(giverQ, askerP), cardId: shownCard.id });

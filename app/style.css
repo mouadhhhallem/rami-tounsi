@@ -1,6 +1,6 @@
-﻿/* Dar Rami â€” game table, menus and overlays.
+﻿/* Dar Rami — game table, menus and overlays.
    Sidi Bou Said after iftar: night-blue panels, cobalt doors, limewash walls,
-   brass lanterns and red felt. Layout stays on the fixed 1440 Ã— 900 frame. */
+   brass lanterns and red felt. The table scales to fill the viewport. */
 
 :root{
   --night:#071b2c;
@@ -44,7 +44,7 @@ a{color:inherit}
 :focus-visible{outline:3px solid var(--brass-soft);outline-offset:3px;border-radius:8px}
 .svg-sprite{position:absolute;width:0;height:0;overflow:hidden}
 
-/* ---------- cafÃ© table ---------- */
+/* ---------- café table ---------- */
 
 .hero{
   position:fixed;inset:0;overflow:hidden;touch-action:none;

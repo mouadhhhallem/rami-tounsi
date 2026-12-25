@@ -869,6 +869,14 @@ fn ser9a_steals_once_out_of_turn_once_on_turn_and_never_throws_out_of_turn() {
     let give = ser9a_give_card(&s, 1, 2, c(1, 2).id).unwrap();
     assert!(give.state.hands[1].iter().all(|x| x.id != c(1, 2).id));
     assert!(give.state.hands[2].iter().any(|x| x.id == c(1, 2).id));
+    assert_eq!(
+        ser9a_give_all(&s, 0, 2, 0, 2).unwrap_err().code,
+        "not_neighbor"
+    );
+    let give_all = ser9a_give_all(&s, 1, 2, 1, 2).unwrap();
+    assert_eq!(give_all.cards.len(), 1);
+    assert!(give_all.state.hands[1].iter().all(|x| x.id != c(1, 2).id));
+    assert!(give_all.state.hands[2].iter().any(|x| x.id == c(1, 2).id));
 
     // On your own turn a steal counts as the draw: one steal, then throw.
     let mut t = s.clone();

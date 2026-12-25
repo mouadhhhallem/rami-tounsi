@@ -59,6 +59,7 @@ import {
   ser9aStealPile,
   ser9aStealNeighbor,
   ser9aGiveCard,
+  ser9aGiveAll,
   ser9aThrow,
 } from './rami-table.js';
 
@@ -1314,6 +1315,13 @@ test('adapter: Ser9a steals once out of turn, once on your own turn as the draw,
   assert.equal(gv.ok, true);
   assert.equal(gv.state.hands[0].length, 2);
   assert.equal(gv.state.hands[3].length, 2);
+  // Give All is neighbour-only too.
+  assert.equal(ser9aGiveAll(s, 0, 2, 0, 2).error.code, 'not_neighbor');
+  const ga = ser9aGiveAll(s, 0, 3, 0, 2);
+  assert.equal(ga.ok, true);
+  assert.equal(ga.count, 1);
+  assert.equal(ga.state.hands[0].length, 2);
+  assert.equal(ga.state.hands[3].length, 2);
   // normal mode refuses every steal.
   const plain = fakeState([hand], {});
   assert.equal(ser9aStealDeck(plain, 0).error.code, 'not_ser9a');

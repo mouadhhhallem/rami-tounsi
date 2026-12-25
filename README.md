@@ -1,18 +1,18 @@
 # Dar Rami — Tunisian Rami
 
-Tunisian Rami at a Sidi Bou Said table on a Ramadan night: a redesigned
-landing page and fixed 1440×900 game shell, the confirmed rules with a pure
-JS engine, local 1-human + 3-bot play, and accountless online rooms served by
-a small Rust + Axum WebSocket server.
+Tunisian Rami at a Sidi Bou Said table on a Ramadan night: a redesigned landing
+page and a full-viewport game table, the confirmed rules with a pure JS engine,
+local 1-human + 3-bot play, and accountless online rooms (2–4 humans, bots fill
+empty seats, spectators) served by a small Rust + Axum WebSocket server.
 
 ```
 .
 ├── index.html, site.css, site.js  landing page + interactive "can you open?" hand
-├── assets/                        card atlas/CSS, self-hosted fonts, table art
+├── assets/                        card atlas/CSS, SVG number faces, fonts, table art
 ├── engine/
 │   ├── rami-engine.js             pure card/meld/solver/Farcha/settlement rules
-│   ├── rami-table.js              pure round/turn adapter (state + intents)
-│   └── rami-engine.test.js        node --test suite (47 tests)
+│   ├── rami-table.js              pure round/turn adapter (state + intents + Ser9a)
+│   └── rami-engine.test.js        node --test suite (51 tests)
 ├── app/
 │   ├── index.html                 game shell (#hero, #stage, #fx-layer, #ghost-layer)
 │   ├── config.js                  runtime config: wsUrl for online rooms on static hosting
@@ -26,7 +26,7 @@ a small Rust + Axum WebSocket server.
 │   ├── src/room.rs                room model, per-viewer rotation & sanitising
 │   ├── src/rules/cards.rs         Rust port of the pure rules
 │   ├── src/rules/table.rs         Rust port of the stateful round/turn rules
-│   ├── src/rules/tests.rs         Rust rule tests (16 tests)
+│   ├── src/rules/tests.rs         Rust rule tests (24 tests)
 │   ├── online.test.mjs            multi-client WebSocket integration test
 │   └── dev-server.mjs             dependency-free static server (no /ws)
 ├── Dockerfile                     one container: static game + /ws server
@@ -48,26 +48,38 @@ http://127.0.0.1:4174/app/ in a browser. No install step and no dependencies
 (Node 18+); the server is only needed because the app loads ES modules and
 shared assets.
 
-Local play is one human against Sinek, Am Salah and Khalti Zohra: choose a
-target (601, 1001, 1201, 1501), vote frich in every round, then drag and drop.
-The table is a fixed 1440×900 landscape frame scaled to fit. Rules include
-Man3a 71 then value+1 (Settings: thinking time 10–120 s, opening Man3a 30–150,
-frich every round on/off, Ser9a stealing mode), draw to 15 cards before
-throwing, laying or Farcha, one Joker per meld, melds extended only in their
-canonical place (5-6-Joker takes 4, 7 or 8; nothing after a high Ace), Farcha
-from 15 cards, taking the latest thrown card only when it opens Man3a or closes
-Farcha, Deuxième locks with a table badge, el carta reshuffle from the pile,
-per-player visible melds that any opened player can add to, leftover Joker
-gifts, Kaf scoring and X marks. Number cards use clean SVG faces with the
-right pip count (assets/cardface.js); J, Q, K and Jokers use the atlas. A turn
-clock auto-draws if needed and throws a random normal card. Ser9a mode (local)
-adds stealing from el carta, the thrown pile or a neighbour at any time (hands
-14 → 15 → 16), giving cards to a neighbour, out-of-turn throws only after a
-steal from el carta, a 1 ms steal flight per source, and private neighbour
-chat with /Name. Sound is synthesized in
-the browser and the house radio loads the Ramadan playlist and café ambience
-through the official YouTube IFrame API (with a skip vote and an offline
-fallback).
+Local play is one human against Sinek, Am Salah and Khalti Zohra: pick a target
+(601, 1001, 1201, 1501), vote frich, then drag and drop. The table scales to fill
+the viewport. Rules: Man3a 71 by default then value+1 (resets each round), draw to
+15 before laying, throwing or closing Farcha, one Joker per meld, melds extended
+only in their canonical place (5-6-Joker takes 4, 7 or 8; nothing after a high
+Ace), taking the latest thrown card only when it opens Man3a or closes Farcha,
+Deuxième locks with a table badge, el carta reshuffle from the pile, per-player
+visible melds that any opened player can add to, centre placement +50 repeatable
+only when the cards fit a meld (closing throws are never penalised), Farcha from
+a 15-card hand with partial lay-down, leftover Joker gifts (+100 to one opponent
+or +50 each in the centre), Kaf scoring and X marks. A turn clock auto-draws if
+needed and throws a random normal card. Openings and melds stay visible in front
+of each player, including Khalti Zohra's melds beside the chat dock.
+
+Settings (main menu or pause): thinking time 10–120 s (default 45), opening
+Man3a 30–150 (default 71), Frich vote every round on/off (default on; off starts
+play straight away), and Ser9a stealing mode. Ser9a is optional: hand cap 18
+normal / 19 El Jarey; on your turn you may steal from el carta, the thrown pile
+or a neighbour instead of drawing (once; it counts as the draw, so you can lay,
+throw or close Farcha right away); out of turn you get one steal per round; you
+throw only on your own turn — no free-for-all take/throw. Private Direct chat is
+neighbour-only (right or left) and supports card asks: the asked player drags
+the matching card to the asker or presses Show card, it floats "in the air" in
+front of the asker, and the asker accepts (Give it to me) or declines / the giver
+takes it back. Give All hands over all matching copies up to the cap. Bots reply
+honestly in private chat, show a matching card in the air and hand over a card
+on `give 7♥` / `give random`. Vote-to-kick is for offline bot games only: one
+click kicks immediately, never twice, and the last remaining opponent cannot be
+kicked. Number cards use clean SVG faces (`assets/cardface.js`); J, Q, K and
+Jokers use the external atlas `assets/cards-spritesheet.jpeg`. Sound is
+synthesized in the browser and the house radio loads the Ramadan playlist and
+café ambience through the official YouTube IFrame API (with an offline fallback).
 
 ## Play online (2–4 humans, bots fill empty seats)
 
@@ -87,23 +99,28 @@ server/target/release/dar-rami-server.exe
 
 Defaults to port **4175** (`PORT=8080` overrides; `RAMI_STATIC=/path` overrides
 the served directory). Open http://127.0.0.1:4175/ and choose **Open an online
-table**, or go straight to http://127.0.0.1:4175/app/?new=1.
+table**, or go straight to http://127.0.0.1:4175/app/?new=1. Local pages always
+use the same-origin `/ws`, even though `app/config.js` points static hosting at
+the deployed Render server.
 
 1. Enter a display name; the server creates a four-character room code and a private
    seat token. The waiting room shows the shareable link
    `http(s)://host/app/?room=CODE` and a Copy button.
 2. Friends open the link (or enter the code under **Join with a room code**).
    They enter a name and are seated in the waiting room — no account.
-3. The host picks the target and presses **Start the match**. Empty seats
-   become house bots (2 humans + 2 bots, 3 humans + 1 bot, or 4 humans). A
-   fifth visitor or a late joiner watches as a spectator with every hand
-   hidden.
+3. The host picks the target, thinking time, opening Man3a, frich-every-round and
+   Ser9a mode, then presses **Start the match**. Empty seats become house bots
+   (2 humans + 2 bots, 3 humans + 1 bot, or 4 humans). A fifth visitor or a late
+   joiner watches as a spectator with every hand hidden.
 4. The server is authoritative: it rotates each viewer's table so their seat
    is bottom, hides other hands and el carta, runs turn/frich/Joker timers,
    plays bot turns, validates every action, and replays sounds/animations via
-   per-viewer events. Reconnecting with the same browser session token takes
-   the seat back; a player who leaves an in-progress match is replaced by a
-   bot. Rooms are in memory and cleaned up when idle.
+   per-viewer events. In Ser9a rooms, private Direct chat is neighbour-only,
+   card questions create one private ask, cards can be shown in the air and
+   handed over, and bots answer/give privately. Vote-to-kick is refused online
+   (`kick_bots_only`). Reconnecting with the same browser session token takes the
+   seat back; a player who leaves an in-progress match is replaced by a bot.
+   Rooms are in memory and cleaned up when idle.
 
 `server/dev-server.mjs` (`npm start`) is a static-only dev server on port 4174
 and does not proxy WebSocket; use the Rust server for online play.
@@ -141,8 +158,10 @@ rooms need the Rust WebSocket server below.
    window.RAMI_CONFIG = { wsUrl: 'wss://dar-rami.onrender.com' };
    ```
 
-   Commit and push again. The client appends `/ws` if needed, upgrades to
-   `wss://` on https pages, and the invite link stays on your Pages URL
+   The checked-in config currently points at
+   `wss://rami-tounsi-6xnm.onrender.com`. Commit and push again after changing it.
+   The client appends `/ws` if needed, upgrades to `wss://` on https pages, and
+   the invite link stays on your Pages URL
    (`https://<user>.github.io/<repo>/app/?room=CODE`).
 
 ## Host the Rust server online (Vercel is not needed)
@@ -158,7 +177,8 @@ long-lived container with WebSocket support:
   reads Render's `PORT`, health-checks at `/api/health`, and serves the game at
   its own root. The free plan sleeps after ~15 minutes idle, so the first
   visitor waits for a cold start (ping `/api/health` periodically to keep it
-  warm, or use a paid instance).
+  warm, or use a paid instance). Push or manually redeploy after changes to the
+  server or app.
 - **Railway / Koyeb / Fly.io** — deploy this repo with the included
   `Dockerfile` (container listens on `PORT`, default `8080`; health check
   `/api/health`).
@@ -177,8 +197,8 @@ needed if you want friends to open your `github.io` link.
 ## Tests
 
 ```
-npm test                       # JS engine + adapter: 47 tests
-npm run test:server            # Rust rules: 16 tests
+npm test                       # JS engine + adapter: 51 tests
+npm run test:server            # Rust rules: 24 tests
 ```
 
 For the online integration test, start the server on port 4175 first
@@ -188,8 +208,12 @@ For the online integration test, start the server on port 4175 first
 npm run test:online            # multi-client WS test (Node 22+ built-in WebSocket)
 ```
 
-It exercises 2/3/4-human rooms, bot fill, frich, draw/throw sync, hand
-privacy, token reconnect, spectators, reactions and error cases.
+It exercises 2/3/4-human rooms, bot fill, frich, draw/throw sync, centre
+penalty, hand privacy, token reconnect, spectators, reactions, error cases,
+chat rotation/history, online settings and clocks, private neighbour whispers,
+bot replies/gives, and 4-human Ser9a: steal limits, no out-of-turn throws,
+kick off, give/give_all neighbour checks, ask/show-in-air/accept/decline,
+duplicate-ask prevention and Deuxième.
 
 ## Docs
 

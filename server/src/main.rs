@@ -796,98 +796,6 @@ fn emit_ser9a_ask(room: &mut Room, from: usize, to: usize, rank: u8, suit: u8) -
     (ask, out)
 }
 
-fn kick_vote_update_outbox(room: &Room, target: usize, ts: u64) -> Vec<(Tx, String)> {
-    let voters = &room.kick_votes[target];
-    let mut out = Vec::new();
-    for s in 0..4 {
-        if let Some(p) = &room.seats[s] {
-            if !p.is_bot && p.connected {
-                if let Some(tx) = &p.tx {
-                    let local_voters: Vec<usize> = voters.iter().map(|&v| local_seat(s, v)).collect();
-                    out.push((
-                        tx.clone(),
-                        json!({
-                            "type": "kick_vote_update",
-                            "targetSeat": local_seat(s, target),
-                            "votes": voters.len(),
-                            "needed": 2,
-                            "voters": local_voters,
-                            "ts": ts,
-                        })
-                        .to_string(),
-                    ));
-                }
-            }
-        }
-    }
-    for sp in &room.spectators {
-        out.push((
-            sp.tx.clone(),
-            json!({
-                "type": "kick_vote_update",
-                "targetSeat": target,
-                "votes": voters.len(),
-                "needed": 2,
-                "voters": voters,
-                "ts": ts,
-            })
-            .to_string(),
-        ));
-    }
-    out
-}
-
-fn player_kicked_outbox(
-    room: &Room,
-    target: usize,
-    name: &str,
-    was_cheating: bool,
-    voters: &[usize],
-    remaining: &[usize],
-    ts: u64,
-) -> Vec<(Tx, String)> {
-    let mut out = Vec::new();
-    for s in 0..4 {
-        if let Some(p) = &room.seats[s] {
-            if !p.is_bot && p.connected {
-                if let Some(tx) = &p.tx {
-                    let local_voters: Vec<usize> = voters.iter().map(|&v| local_seat(s, v)).collect();
-                    let local_rem: Vec<usize> = remaining.iter().map(|&v| local_seat(s, v)).collect();
-                    out.push((
-                        tx.clone(),
-                        json!({
-                            "type": "player_kicked",
-                            "targetSeat": local_seat(s, target),
-                            "name": name,
-                            "wasCheating": was_cheating,
-                            "voters": local_voters,
-                            "remainingSeats": local_rem,
-                            "ts": ts,
-                        })
-                        .to_string(),
-                    ));
-                }
-            }
-        }
-    }
-    for sp in &room.spectators {
-        out.push((
-            sp.tx.clone(),
-            json!({
-                "type": "player_kicked",
-                "targetSeat": target,
-                "name": name,
-                "wasCheating": was_cheating,
-                "voters": voters,
-                "remainingSeats": remaining,
-                "ts": ts,
-            })
-            .to_string(),
-        ));
-    }
-    out
-}
-
 // Parse a card mention like "7♥", "7h", "7 of hearts", "Q♠".
 fn parse_card_ref(text: &str) -> Option<(u8, u8, String)> {
     let mut norm = String::new();
@@ -1422,6 +1330,12 @@ fn apply_action(
             if to == seat {
                 return Err(err("bad_seat", "Choose another player at the table."));
             }
+            if (to + 4 - seat) % 4 != 1 && (to + 4 - seat) % 4 != 3 {
+                return Err(err(
+                    "not_neighbor",
+                    "In Ser9a you can only show a card to your neighbour.",
+                ));
+            }
             if g.kicked[to] {
                 return Err(err("kicked", "That player has been kicked."));
             }
@@ -1552,6 +1466,12 @@ fn apply_action(
             if local == 0 || local >= 4 {
                 return Err(err("bad_seat", "Choose another player at the table."));
             }
+            if local != 1 && local != 3 {
+                return Err(err(
+                    "not_neighbor",
+                    "In Ser9a you can only ask the player on your right or your left.",
+                ));
+            }
             let target = (seat + local) % 4;
             if g.kicked[target] {
                 return Err(err("kicked", "That player has been kicked."));
@@ -1647,90 +1567,10 @@ fn apply_action(
         }
         "vote_kick" | "vote-kick" => {
             // Vote-to-kick is only for offline games against the house bots.
-            return Err(err(
+            Err(err(
                 "kick_bots_only",
                 "Vote-to-kick is only in games against bots, not online.",
-            ));
-            #[allow(unreachable_code)]
-            if g.phase != "play" || g.over {
-                return Err(err("not_playing", "You can only vote to kick during a round."));
-            }
-            let local = msg
-                .get("targetSeat")
-                .or_else(|| msg.get("target"))
-                .and_then(|v| v.as_u64())
-                .ok_or_else(|| err("no_seat", "Choose a player to vote to kick."))? as usize;
-            if local == 0 || local >= 4 {
-                return Err(err("bad_seat", "You cannot vote to kick yourself."));
-            }
-            let target = (seat + local) % 4;
-            if room.seats[target].is_none() {
-                return Err(err("no_seat", "That seat is empty."));
-            }
-            if g.kicked[target] {
-                return Err(err("already_kicked", "That player has already been kicked."));
-            }
-            if !room.kick_votes[target].contains(&seat) {
-                room.kick_votes[target].push(seat);
-            }
-            let ts = now_ms();
-            let mut extra_out = kick_vote_update_outbox(room, target, ts);
-            if room.kick_votes[target].len() >= 2 {
-                let voters = room.kick_votes[target].clone();
-                let was_cheating = is_player_cheating(&g, target);
-                let name = seat_label(room, target);
-                let mut next = g.clone();
-                next.kicked[target] = true;
-                if next.ser9a_stole == Some(target) {
-                    next.ser9a_stole = None;
-                }
-                room.kick_votes[target].clear();
-                for vlist in room.kick_votes.iter_mut() {
-                    vlist.retain(|&v| v != target);
-                }
-                room.pending_asks.retain(|a| a.from != target && a.to != target);
-                room.show = None;
-                let remaining: Vec<usize> = (0..4).filter(|&s| !next.kicked[s]).collect();
-                if remaining.len() <= 1 {
-                    let winner = remaining.first().copied().unwrap_or(0);
-                    next.over = true;
-                    next.phase = "roundOver".to_string();
-                    next.winner = Some(winner);
-                    next.joker_plan = None;
-                    let add = settlement(&next.hands, &next.opened, winner, &std::collections::BTreeMap::new());
-                    next.add = Some(add);
-                    for i in 0..4 {
-                        next.scores[i] += add[i];
-                    }
-                    next.match_over = is_match_over(&next.scores, next.goal);
-                    next.champion = if next.match_over { match_champion(&next.scores) } else { -1 };
-                } else if next.turn == target {
-                    next.jarey_first = false;
-                    next.drawn = false;
-                    next.farcha_laid = false;
-                    next.farcha_option = None;
-                    next.turn = next_active_seat(&next.kicked, target);
-                }
-                let turn_moved = next.turn != g.turn || next.over;
-                keep_or_arm(room, &g, &mut next, turn_moved);
-                room.game = Some(next);
-                room.last_event = Some(json!({
-                    "kind": "player_kicked",
-                    "seat": target,
-                    "name": name,
-                    "wasCheating": was_cheating,
-                }));
-                let mut commit = commit_state(room, true);
-                let mut all_out = extra_out;
-                all_out.extend(player_kicked_outbox(room, target, &name, was_cheating, &voters, &remaining, ts));
-                all_out.extend(commit.outbox);
-                commit.outbox = all_out;
-                return Ok(commit);
-            }
-            let mut commit = commit_state(room, false);
-            extra_out.extend(commit.outbox);
-            commit.outbox = extra_out;
-            Ok(commit)
+            ))
         }
         "ser9a-throw" => {
             let card_id = msg
@@ -2145,7 +1985,11 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                                                         "count": 1,
                                                         "card": res.card
                                                     }));
-                                                    out.extend(give_anim_outbox(room, target, seat, 1, now_ms()));
+                                                    let give_ts = now_ms();
+                                                    out.extend(give_anim_outbox(room, target, seat, 1, give_ts));
+                                                    if let Some(prev) = room.show.take() {
+                                                        out.extend(ser9a_show_cancel_outbox(room, prev.from, prev.to, give_ts));
+                                                    }
                                                     commit_needed = true;
                                                     reply = format!("Here is {label}.");
                                                 }
@@ -2175,7 +2019,11 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                                                     "count": 1,
                                                     "card": res.card
                                                 }));
-                                                out.extend(give_anim_outbox(room, target, seat, 1, now_ms()));
+                                                let give_ts = now_ms();
+                                                out.extend(give_anim_outbox(room, target, seat, 1, give_ts));
+                                                if let Some(prev) = room.show.take() {
+                                                    out.extend(ser9a_show_cancel_outbox(room, prev.from, prev.to, give_ts));
+                                                }
                                                 commit_needed = true;
                                                 reply = format!("Here is {label}.");
                                             }
@@ -2190,6 +2038,11 @@ async fn handle_message(state: &Shared, conn: &mut Conn, v: &Value) {
                                     if let Some(card) = found {
                                         // The bot shows the asked card in the air in front of the asker.
                                         let show_ts = now_ms();
+                                        if let Some(prev) = room.show.take() {
+                                            if prev.from != target || prev.to != seat || prev.card.id != card.id {
+                                                out.extend(ser9a_show_cancel_outbox(room, prev.from, prev.to, show_ts));
+                                            }
+                                        }
                                         room.show = Some(CardShow {
                                             from: target,
                                             to: seat,
