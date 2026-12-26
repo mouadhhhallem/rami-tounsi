@@ -176,3 +176,28 @@
   border: 1px solid rgba(140, 222, 192, .5); border-radius: 9px;
   padding: 9px 12px; background: #19382f; color: #e9fff5; font-weight: 700;
 }
+
+/* Hidden hands sit beside each player's name. */
+.opponent-hand { position: absolute; width: 190px; height: 88px; z-index: 12; pointer-events: none; }
+.opponent-fan { position: relative; height: 80px; margin: 0 auto; }
+.opponent-fan .back3d {
+  position: absolute; width: 44px; height: 76px; border-radius: 5px;
+  transform-origin: 50% 90%;
+  box-shadow: 0 1px 0 #bba982, 0 3px 5px rgba(0,0,0,.5);
+}
+.opponent-hand-1 { right: 274px; top: 184px; }
+.opponent-hand-3 { left: 274px; top: 184px; }
+.opponent-hand-2 { left: calc(var(--fw) / 2 + 210px); top: 70px; }
+.meldzone.owner2 { left: calc(var(--fw) / 2 - 245px); width: 490px; height: 126px; }
+.meldzone.seat-left, .meldzone.seat-right { top: calc(var(--fh) / 2 - 166px); height: 126px; }
+.meld-rail.has-item { border-color: transparent; background: transparent; }
+.dragging-cards .meld-rail { border-color: rgba(231, 193, 126, .35); background: rgba(18, 43, 35, .18); }
+.meld-rail-label {
+  position: absolute; top: 3px; left: 50%; transform: translateX(-50%); z-index: 2;
+  color: #f5dba6; font: 600 13px "Alexandria", sans-serif;
+  pointer-events: none;
+}
+.meld-rail.has-item .meld-rail-scroll { padding-top: 22px; box-sizing: border-box; }
+.meld-rail .meld-display { flex: none; }
+.meld-rail .meld-rail-content { gap: 22px; }
+.meld-rail .pending-group .card3d, .meld-rail .meld .card3d { border-radius: 7px; }

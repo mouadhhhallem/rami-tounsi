@@ -223,7 +223,7 @@ function layout() {
   DECK = { x: FW - 82, y: FH - 232 };
   PILE = { x: FW / 2, y: FH / 2 - 75 };
   const stageWidth = Math.min(1040, FW - 400);
-  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 400, w: stageWidth, h: 180 };
+  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 426, w: stageWidth, h: 206 };
   root.style.setProperty('--s', s);
   root.style.setProperty('--fw', FW + 'px');
   root.style.setProperty('--fh', FH + 'px');
@@ -2968,6 +2968,22 @@ function youChipHTML() {
   </div>`;
 }
 
+// Opponents' hands show card backs only, including in online rooms.
+function opponentHandsHTML() {
+  return [1, 2, 3].map(seat => {
+    const count = countFor(seat);
+    if (!count || isSeatKicked(seat)) return '';
+    const shown = Math.min(count, 19);
+    const step = shown > 1 ? Math.min(9, 144 / (shown - 1)) : 0;
+    const width = 44 + (shown - 1) * step;
+    const cards = Array.from({ length: shown }, (_, i) => {
+      const k = i - (shown - 1) / 2;
+      return `<i class="back3d" style="left:${i * step}px;top:${Math.min(10, k * k * .12)}px;transform:rotate(${k * 1.7}deg);z-index:${i}"></i>`;
+    }).join('');
+    return `<div class="opponent-hand opponent-hand-${seat}" role="img" aria-label="${escapeHTML(NAMES[seat])}: ${count} hidden cards"><div class="opponent-fan" style="width:${width}px">${cards}</div></div>`;
+  }).join('');
+}
+
 function reactBarHTML() {
   return `<div class="reactbar">${REACTIONS.map(
     (r, i) => `<button class="react-btn" data-action="react" data-r="${i}" title="${r.word}">${r.e}</button>`
@@ -3008,14 +3024,14 @@ function feltMeldsHTML() {
   if (top.length) {
     // Am Salah's melds sit in front of him, under his name plate, not in the centre.
     out += `<div class="meldzone owner2" data-owner="2"><div class="meld-list">${top
-      .map((x) => meldHTML(x.m, x.idx))
+      .map((x) => meldHTML(x.m, x.idx, { w: 68, lap: 10 }))
       .join('')}</div></div>`;
   }
   for (const owner of [3, 1]) {
     const entries = meldEntries(owner);
     if (!entries.length) continue;
     out += `<div class="meldzone owner${owner} ${owner === 3 ? 'seat-left' : 'seat-right'}" data-owner="${owner}">
-      <div class="meld-list">${entries.map((x) => meldHTML(x.m, x.idx)).join('')}</div>
+      <div class="meld-list">${entries.map((x) => meldHTML(x.m, x.idx, { w: 68, lap: 10 })).join('')}</div>
     </div>`;
   }
   return out;
@@ -3040,21 +3056,16 @@ function meldslotsHTML() {
     ...meldEntries(0).map(x => ({ kind: 'meld', ...x })),
     ...pendingGroups().map(group => ({ kind: 'pending', group })),
   ];
-  const sizes = items.map(item => item.kind === 'meld' ? item.m.cards.length : item.group.length);
-  const total = sizes.reduce((sum, n) => sum + n, 0);
-  const gaps = Math.max(0, items.length - 1) * 16 + 24;
-  const w = Math.min(W_PEND, Math.max(68, Math.floor((SLOT_ROW.w - gaps - 24 * (total - items.length)) / Math.max(1, items.length))));
-  const step = total > items.length
-    ? clamp((SLOT_ROW.w - gaps - w * items.length) / (total - items.length), 24, w)
-    : w;
-  const lap = w - step;
+  const w = 88;
+  const lap = 12;
   const groups = items.map(item => {
-    if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
+    if (item.kind === 'meld') return `<div class="meld-display">${meldHTML(item.m, item.idx, { w, lap })}</div>`;
     return `<div class="pending-group">${item.group.map((c, j) =>
       `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
     ).join('')}</div>`;
   }).join('');
   return `<div class="zone meldslot meld-rail ${items.length ? 'has-item' : ''}" data-zone="stage" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px">
+    ${items.length ? `<div class="meld-rail-label">${G.opened[0] ? 'Your melds' : 'Man3a · staged melds'}</div>` : ''}
     <div class="meld-rail-scroll" tabindex="0" aria-label="Your melds"><div class="meld-rail-content">${groups || '<span class="meld-drop-hint">Drop cards here to arrange a meld</span>'}</div></div>
   </div>`;
 }
@@ -3466,6 +3477,7 @@ function gameHTML() {
   const myMax = G.ser9a ? ser9aMaxFor(0) : 15;
   return `<div class="frame-bg" aria-hidden="true"></div>
     ${controlsHTML()}
+    ${opponentHandsHTML()}
     ${chipHTML(1)}${chipHTML(2)}${chipHTML(3)}${youChipHTML()}
     ${reactBarHTML()}
 
