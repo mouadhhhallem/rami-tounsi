@@ -150,6 +150,9 @@
   min-width: 100%; width: max-content; height: 100%; padding: 5px 12px;
 }
 .meld-rail .pending-group, .meld-rail .meld { margin: 0; flex: none; }
+.meld-drop-hint { display: none; color: #f2dcae; font-size: 15px; pointer-events: none; }
+.dragging-cards .meld-rail:not(.has-item) .meld-drop-hint { display: block; }
+.meld-rail .meld-rail-content { gap: 16px; }
 .meld-rail .pending-group .card3d { box-shadow: 0 2px 0 #d8cdb6, 0 6px 12px rgba(0, 0, 0, .4); }
 .meldzone.owner2 { height: 176px; }
 .meldzone.seat-left, .meldzone.seat-right {

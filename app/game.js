@@ -222,7 +222,7 @@ function layout() {
   HAND_BASE = FH - 196;
   DECK = { x: FW - 82, y: FH - 232 };
   PILE = { x: FW / 2, y: FH / 2 - 75 };
-  const stageWidth = Math.min(1040, FW - 640);
+  const stageWidth = Math.min(1040, FW - 400);
   SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 400, w: stageWidth, h: 180 };
   root.style.setProperty('--s', s);
   root.style.setProperty('--fw', FW + 'px');
@@ -1403,7 +1403,6 @@ function takeLatestCard() {
   const res = takeDiscard(G, 0);
   if (!res.ok) return actionError(res);
   adopt(res.state);
-  pending = [];
   selected.clear();
   enterIds.add(res.card.id);
   enterDelay.set(res.card.id, 0);
@@ -1491,71 +1490,34 @@ function afterStage(res) {
 // (3-4 cards of one rank) can be staged. A random mixture is refused.
 function stageCards(cards, origin = null) {
   if (!humanTurnReady()) return;
-  pending = pending.filter((id) => G.hands[0].some((c) => c.id === id));
-  const add = cards.filter((c) => G.hands[0].some((h) => h.id === c.id) && !pending.includes(c.id));
+  const handIds = new Set(G.hands[0].map(c => c.id));
+  pending = pending.filter(id => handIds.has(id));
+  const add = cards.filter(c => handIds.has(c.id) && !pending.includes(c.id));
   if (!add.length) return;
-  const origins = new Map();
-  const singleOrigin = origin && add.length === 1 ? origin : null;
-  for (const c of add) origins.set(c.id, singleOrigin || cardSource(c.id));
+  for (const c of add) {
+    pendingFrom.set(c.id, origin && add.length === 1 ? origin : cardSource(c.id));
+    pending.push(c.id);
+  }
+  selected.clear();
+  sound.pick();
+  render();
+}
 
-  // Farcha: the engine decides whether the selection lays Farcha melds,
-  // falls through to a normal opening, or is refused. A single dragged card
-  // lays the whole remaining plan; whole melds can be laid partially.
-  if (G.farchaOption && G.farchaOption.seat === 0) {
-    const ids = [...pending, ...add.map((c) => c.id)];
-    if (onlineMode()) {
-      sendAction('stage', { ids });
-      return;
-    }
-    const res = stageMeld(G, 0, ids);
-    if (!res.ok) return actionError(res);
-    adopt(res.state);
-    pending = [];
-    selected.clear();
-    sound.pick();
-    afterStage(res);
+// Staging is a private preview. The engine validates the turn, draw and meld
+// rules when the player actually lays the cards.
+function commitStagedMelds() {
+  if (!humanTurnReady() || !pending.length) return;
+  const res = stageMeld(G, 0, pending);
+  if (!res.ok) return actionError(res);
+  if (onlineMode()) {
+    sendAction('stage', { ids: [...pending] });
     return;
   }
-
-  const ids = [...pending, ...add.map((c) => c.id)];
-  const ev = evaluateStage(G, 0, ids);
-  if (!ev.meldValid) {
-    sound.error();
-    toast('Not a meld. Select a run (A-2-3 or 10-J-Q, same suit) or a set (3 or 4 of one rank).');
-    selected.clear();
-    G.msg = 'Not a meld. Select a run (A-2-3 or 10-J-Q, same suit) or a set (3 or 4 of one rank).';
-    render();
-    return;
-  }
-
-  const res = stageMeld(G, 0, ids);
-  if (res.ok) {
-    if (onlineMode()) {
-      sendAction('stage', { ids });
-      return;
-    }
-    adopt(res.state);
-    pending = [];
-    selected.clear();
-    sound.pick();
-    afterStage(res);
-    return;
-  }
-  // Valid melds can wait on the Tapis while the opening is still short of the
-  // Man3a value or still missing a pure run.
-  if (res.error.code === 'below_man3a' || res.error.code === 'not_a_meld') {
-    pending = ids;
-    pendingFrom = origins;
-    selected.clear();
-    sound.pick();
-    const toGo = Math.max(0, G.need - ev.meldValue);
-    G.msg = toGo > 0
-      ? `Staged ${describeGroups(ev.groups)} (${ev.meldValue} pts). Need ${toGo} more to open (Man3a ${G.need}, needs a pure run).`
-      : `Staged ${describeGroups(ev.groups)} (${ev.meldValue} pts). Add a pure run to open (Man3a ${G.need}).`;
-    render();
-    return;
-  }
-  actionError(res);
+  adopt(res.state);
+  pending = [];
+  selected.clear();
+  sound.pick();
+  afterStage(res);
 }
 
 // Drop on a table meld intent: the adapter validates every card with scoreMeld.
@@ -1871,7 +1833,6 @@ function ser9aDeckSteal() {
   if (!res.ok) return actionError(res);
   cheatedSeats.add(0);
   adopt(res.state);
-  pending = [];
   selected.clear();
   takeCacheState = null;
   const to = handSlotCenterId(G, res.card.id, []);
@@ -1904,7 +1865,6 @@ function ser9aPileSteal() {
   if (!res.ok) return actionError(res);
   cheatedSeats.add(0);
   adopt(res.state);
-  pending = [];
   selected.clear();
   takeCacheState = null;
   const to = handSlotCenterId(G, res.card.id, []);
@@ -1937,7 +1897,6 @@ function ser9aStealFrom(seat) {
   if (!res.ok) return actionError(res);
   cheatedSeats.add(0);
   adopt(res.state);
-  pending = [];
   selected.clear();
   takeCacheState = null;
   const to = handSlotCenterId(G, res.card.id, []);
@@ -2500,6 +2459,7 @@ function moveGhost(e) {
 }
 
 function onPointerDown(e) {
+  if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
   sound.unlock();
   if (paused || !G || G.showResult || G.jokerPlan) return;
   if (onlineMode() && online.spectator) return;
@@ -2557,6 +2517,7 @@ function onPointerDown(e) {
   const gw = kind === 'stock' ? W_STOCK : kind === 'pending' ? (parseFloat(el.style.width) || W_PEND) : kind === 'air' ? 92 : W_HAND;
   const gh = gw * CARD_R;
   drag = {
+    pointerId: e.pointerId,
     kind,
     card,
     cards,
@@ -2579,6 +2540,7 @@ function onPointerDown(e) {
     vy: 0,
     power: 1,
   };
+  try { hero.setPointerCapture(e.pointerId); } catch {}
   el.classList.add('dragging-card');
   root.classList.add('dragging-cards');
   buildGhost();
@@ -2586,7 +2548,7 @@ function onPointerDown(e) {
 }
 
 window.addEventListener('pointermove', (e) => {
-  if (!drag) return;
+  if (!drag || e.pointerId !== drag.pointerId) return;
   if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 5) drag.moved = true;
   const now = performance.now();
   const dt = Math.max(1, now - drag.lastT);
@@ -2604,7 +2566,7 @@ window.addEventListener('pointermove', (e) => {
 });
 
 window.addEventListener('pointerup', (e) => {
-  if (!drag) return;
+  if (!drag || e.pointerId !== drag.pointerId) return;
   const d = drag;
   drag = null;
   root.classList.remove('dragging-cards');
@@ -2692,9 +2654,9 @@ window.addEventListener('pointerup', (e) => {
     // there is nothing to place. This is what wrongly added +50 on the final
     // card of a round.
     const canPlaceInCentre = !G.farchaLaid && G.hands[0].length > d.cards.length;
-    if (humanTurnReady() && canPlaceInCentre && centerDrop && centerPlacementAttempt(d.cards)) {
-      selected.clear();
-      centerPenaltyAction();
+    if (humanTurnReady() && canPlaceInCentre && centerDrop && zname !== 'pile' &&
+        (multi || (!G.drawn && !G.jareyFirst && !G.farchaLaid))) {
+      stageCards(d.cards, f);
       return;
     }
     if (centerDrop && !multi) {
@@ -2742,8 +2704,8 @@ window.addEventListener('pointerup', (e) => {
   }
 });
 
-window.addEventListener('pointercancel', () => {
-  if (!drag) return;
+window.addEventListener('pointercancel', (e) => {
+  if (!drag || e.pointerId !== drag.pointerId) return;
   if (drag.hot) drag.hot.classList.remove('drop-hot');
   drag.el.classList.remove('dragging-card');
   ghostEl.innerHTML = '';
@@ -2972,15 +2934,22 @@ function meldslotsHTML() {
     ...meldEntries(0).map(x => ({ kind: 'meld', ...x })),
     ...pendingGroups().map(group => ({ kind: 'pending', group })),
   ];
-  const lap = 0;
+  const sizes = items.map(item => item.kind === 'meld' ? item.m.cards.length : item.group.length);
+  const total = sizes.reduce((sum, n) => sum + n, 0);
+  const gaps = Math.max(0, items.length - 1) * 16 + 24;
+  const w = Math.min(W_PEND, Math.max(68, Math.floor((SLOT_ROW.w - gaps - 24 * (total - items.length)) / Math.max(1, items.length))));
+  const step = total > items.length
+    ? clamp((SLOT_ROW.w - gaps - w * items.length) / (total - items.length), 24, w)
+    : w;
+  const lap = w - step;
   const groups = items.map(item => {
-    if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w: W_PEND, lap });
+    if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
     return `<div class="pending-group">${item.group.map((c, j) =>
-      `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, W_PEND)}"></div>`
+      `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
     ).join('')}</div>`;
   }).join('');
   return `<div class="zone meldslot meld-rail ${items.length ? 'has-item' : ''}" data-zone="stage" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px">
-    <div class="meld-rail-scroll" tabindex="0" aria-label="Your melds"><div class="meld-rail-content">${groups}</div></div>
+    <div class="meld-rail-scroll" tabindex="0" aria-label="Your melds"><div class="meld-rail-content">${groups || '<span class="meld-drop-hint">Drop cards here to arrange a meld</span>'}</div></div>
   </div>`;
 }
 
@@ -3271,13 +3240,19 @@ function ser9aBadgeHTML(myMax) {
 // Visible controls provide an alternative to dragging the deck and pile.
 function selectionActionsHTML() {
   if (G.phase !== 'play' || G.over || G.showResult || G.jokerPlan || paused ||
-      !humanTurnReady() || !selected.size) return '';
+      !humanTurnReady() || (!selected.size && !pending.length)) return '';
   const cards = G.hands[0].filter(c => selected.has(c.id));
-  if (!cards.length) return '';
+  const needsDraw = pending.length && !G.jareyFirst && !G.drawn && !G.farchaLaid &&
+    !G.farchaOption && !(G.ser9a && G.hands[0].length >= ser9aMaxFor(0)) &&
+    (stockLeft() > 0 || G.pile.length > 0);
   return `<div class="selection-actions" aria-label="Selected cards">
-    ${cards.length >= 3 ? '<button data-action="turn-lay">Lay selected</button>' : ''}
+    ${pending.length ? (needsDraw
+      ? '<button data-action="stage-draw">Draw card</button>'
+      : '<button data-action="stage-commit">Lay melds</button>')
+      + '<button data-action="stage-return">Return cards</button>' : ''}
+    ${cards.length ? '<button data-action="turn-lay">Stage selected</button>' : ''}
     ${cards.length === 1 ? '<button data-action="turn-throw">Throw</button>' : ''}
-    <button data-action="clear-selection">Clear</button>
+    ${cards.length ? '<button data-action="clear-selection">Clear</button>' : ''}
   </div>`;
 }
 
@@ -4629,7 +4604,6 @@ function adoptOnlineState(msg) {
       kind === 'ser9a-neighbor' ||
       kind === 'ser9a-give')
   ) {
-    pending = [];
     selected.clear();
     if (drag) cancelDrag();
   }
@@ -5007,6 +4981,14 @@ document.addEventListener('click', (e) => {
     render();
     return;
   }
+  if (G && a === 'stage-draw') return G.ser9a ? ser9aDeckSteal() : humanDraw();
+  if (G && a === 'stage-commit') return commitStagedMelds();
+  if (G && a === 'stage-return') {
+    pending = [];
+    pendingFrom.clear();
+    render();
+    return;
+  }
   if (a === 'pick-mode' && !G) {
     SETTINGS.ser9a = el.dataset.mode === 'ser9a';
     saveSettings();
@@ -5019,7 +5001,7 @@ document.addEventListener('click', (e) => {
     const cards = G.hands[0].filter(c => selected.has(c.id));
     if (a === 'turn-stock') return G.ser9a ? ser9aDeckSteal() : humanDraw();
     if (a === 'turn-pile') return takeLatestCard();
-    if (a === 'turn-lay' && humanTurnReady() && cards.length >= 3) return stageCards(cards);
+    if (a === 'turn-lay' && humanTurnReady() && cards.length) return stageCards(cards);
     if (a === 'turn-throw' && humanTurnReady() && cards.length === 1) return humanThrow(cards[0]);
     return;
   }
