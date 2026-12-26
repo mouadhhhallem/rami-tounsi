@@ -34,7 +34,6 @@ import {
 import { cardFaceCssUri, isFaceArt } from '../assets/cardface.js';
 import { sound } from './sound.js';
 import { music } from './music.js';
-import { turnControlOptions } from './turn-controls.js';
 
 const NAMES = ['You', 'Sinek', 'Am Salah', 'Khalti Zohra'];
 const DEFAULT_NAMES = ['You', 'Sinek', 'Am Salah', 'Khalti Zohra'];
@@ -98,9 +97,9 @@ const DESIGN_W = 1440;
 const DESIGN_H = 900;
 const CARD_R = 1.72; // height / width of every card
 const W_HAND = 92;
-const W_MELD = 68;
+const W_MELD = 92;
 const W_PILE = 80;
-const W_PEND = 88;
+const W_PEND = W_HAND;
 const W_STOCK = 74;
 const W_FLY = 80;
 const HAND_STEP_MAX = 58;
@@ -124,8 +123,6 @@ let HAND_BASE = 704;
 let DECK = { x: 1358, y: 668 };
 let PILE = { x: 720, y: 424 };
 let SLOT_ROW = { x: 330, y: 570, w: 780, h: 122 };
-const SLOT_COUNT = 5;
-const SLOT_GAP = 8;
 
 // Sprite atlas (assets/cards-spritesheet.jpeg, 1232 x 1280, 6 rows).
 const SPRITE = '../assets/cards-spritesheet.jpeg';
@@ -224,9 +221,9 @@ function layout() {
   HAND_MAX_W = Math.min(870, FW - 560);
   HAND_BASE = FH - 196;
   DECK = { x: FW - 82, y: FH - 232 };
-  PILE = { x: FW / 2, y: FH / 2 - 26 };
-  const stageWidth = Math.min(1040, FW - 420);
-  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 416, w: stageWidth, h: 176 };
+  PILE = { x: FW / 2, y: FH / 2 - 75 };
+  const stageWidth = Math.min(1040, FW - 640);
+  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 400, w: stageWidth, h: 180 };
   root.style.setProperty('--s', s);
   root.style.setProperty('--fw', FW + 'px');
   root.style.setProperty('--fh', FH + 'px');
@@ -2396,6 +2393,11 @@ function zoneAt(x, y) {
   let bestP = 99;
   for (const el of els) {
     const r = el.getBoundingClientRect();
+    const scroller = el.closest('.meld-rail-scroll, .meldzone .meld-list');
+    if (scroller) {
+      const clip = scroller.getBoundingClientRect();
+      if (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom) continue;
+    }
     if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
       const p = prio[el.dataset.zone] ?? 9;
       if (p < bestP) {
@@ -2904,34 +2906,6 @@ function reactBarHTML() {
   ).join('')}</div>`;
 }
 
-function fanHTML(seat) {
-  // The top seat has no card fan: the top centre holds the timer capsule, his
-  // name plate and his melds, and his card count already sits on the plate.
-  if (seat === 2) return '';
-  const n = countFor(seat);
-  const w = 82;
-  const h = w * CARD_R;
-  const cfg =
-    seat === 2
-      ? { px: FW / 2, py: 46, base: 0 }
-      : seat === 3
-        ? { px: 54, py: FH / 2 + 165, base: -90 }
-        : { px: FW - 54, py: FH / 2 + 62, base: 90 };
-  // A tight fan fits in the clear band between the side panels for up to 19 cards.
-  const d = 1.5;
-  let out = '';
-  for (let i = 0; i < n; i++) {
-    const k = i - (n - 1) / 2;
-    const ang = cfg.base + k * d;
-    out += `<div class="fan-card" style="left:${cfg.px - w / 2}px;top:${cfg.py}px;width:${w}px;height:${h.toFixed(1)}px;transform:rotate(${ang.toFixed(1)}deg);z-index:${25 + i}"></div>`;
-  }
-  return out;
-}
-
-function fansHTML() {
-  return fanHTML(1) + fanHTML(2) + fanHTML(3);
-}
-
 function meldKey(m) {
   return `${m.owner}:${m.cards.map((c) => c.id).join(',')}`;
 }
@@ -2944,7 +2918,7 @@ function meldHTML(m, idx, opt = null) {
   const isNew = !seenMelds.has(key);
   seenMelds.add(key);
   const w = opt ? opt.w : W_MELD;
-  const lap = opt ? opt.lap : 24;
+  const lap = opt ? opt.lap : 14;
   const cards = orderMeldCards(m.cards)
     .map((c, i) => {
       const lapStyle = i ? `margin-left:-${lap}px;` : '';
@@ -2995,42 +2969,19 @@ function pendingGroups() {
 function meldslotsHTML() {
   if (online.spectator) return '';
   const items = [
-    ...meldEntries(0).map((x) => ({ kind: 'meld', ...x })),
-    ...pendingGroups().map((group) => ({ kind: 'pending', group })),
+    ...meldEntries(0).map(x => ({ kind: 'meld', ...x })),
+    ...pendingGroups().map(group => ({ kind: 'pending', group })),
   ];
-  const count = Math.min(SLOT_COUNT, Math.max(3, items.length));
-  const buckets = Array.from({ length: count }, () => []);
-  items.forEach((item, i) => {
-    const slot = items.length === 1 ? 1 : items.length === 2 ? i * 2 : i % count;
-    buckets[slot].push(item);
-  });
-  const slotWidth = Math.min(340, (SLOT_ROW.w - SLOT_GAP * (count - 1)) / count);
-  const rowX = SLOT_ROW.x + (SLOT_ROW.w - (slotWidth * count + SLOT_GAP * (count - 1))) / 2;
-  let out = '';
-  for (let i = 0; i < count; i++) {
-    const list = buckets[i];
-    const many = list.length > 1;
-    const cardCount = Math.max(1, ...list.map(item => item.kind === 'meld' ? item.m.cards.length : item.group.length));
-    const w = many ? 72 : W_PEND;
-    const step = cardCount > 1 ? Math.min(w * .76, (slotWidth - 12 - w) / (cardCount - 1)) : w;
-    const lap = Math.max(0, w - step);
-    const body = list.length
-      ? `<div class="slot-stack">${list
-          .map((item) => {
-            if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
-            return `<div class="pending-group">${item.group
-              .map(
-                (c, j) =>
-                  `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
-              )
-              .join('')}</div>`;
-          })
-          .join('')}</div>`
-      : '';
-    const x = rowX + i * (slotWidth + SLOT_GAP);
-    out += `<div class="zone meldslot ${list.length ? 'has-item' : ''}" data-zone="stage" data-slot="${i}" style="left:${x}px;top:${SLOT_ROW.y}px;width:${slotWidth}px;height:${SLOT_ROW.h}px">${body}</div>`;
-  }
-  return out;
+  const lap = 0;
+  const groups = items.map(item => {
+    if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w: W_PEND, lap });
+    return `<div class="pending-group">${item.group.map((c, j) =>
+      `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, W_PEND)}"></div>`
+    ).join('')}</div>`;
+  }).join('');
+  return `<div class="zone meldslot meld-rail ${items.length ? 'has-item' : ''}" data-zone="stage" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px">
+    <div class="meld-rail-scroll" tabindex="0" aria-label="Your melds"><div class="meld-rail-content">${groups}</div></div>
+  </div>`;
 }
 
 function handHTML() {
@@ -3318,34 +3269,16 @@ function ser9aBadgeHTML(myMax) {
 }
 
 // Visible controls provide an alternative to dragging the deck and pile.
-function turnActionsHTML() {
+function selectionActionsHTML() {
   if (G.phase !== 'play' || G.over || G.showResult || G.jokerPlan || paused ||
-      (onlineMode() && online.spectator) || isSeatKicked(0)) return '';
-  const mine = humanTurnReady();
-  const steal = G.ser9a ? ser9aStealStatus() : null;
-  const full = G.ser9a && G.hands[0].length >= ser9aMaxFor(0);
-  const actions = turnControlOptions({
-    mine, ser9a: G.ser9a, stealAllowed: !!steal?.ok, full: !!full,
-    first: G.jareyFirst, drawn: G.drawn, closing: G.farchaLaid,
-    stockCount: stockLeft(), pileCount: G.pile.length,
-    takeAvailable: !G.ser9a && !!takeOffer(),
-  });
-  const selectedCards = G.hands[0].filter(c => selected.has(c.id));
-  const hint = mine ? (G.jareyFirst ? 'Throw your first card.' : G.drawn || full || G.farchaLaid ? 'Lay a meld or throw a card.' : 'Draw a card to begin.') :
-    G.ser9a && steal?.ok ? 'You may steal once this round.' : 'Wait for your turn.';
-  return `<section class="turn-actions" aria-label="Turn actions">
-    <div class="turn-eyebrow"><i class="${mine ? 'is-mine' : ''}"></i>${mine ? 'Your turn' : 'Table turn'}</div>
-    ${mine && !G.jareyFirst && !G.drawn && !full && !G.farchaLaid ? '' : `<p>${escapeHTML(hint)}</p>`}
-    <div class="turn-action-row">
-      <button data-action="turn-stock" ${actions.stock ? '' : 'disabled'}>${G.ser9a ? 'Steal deck' : 'Draw'}</button>
-      <button data-action="turn-pile" ${actions.pile ? '' : 'disabled'}>${G.ser9a ? 'Steal pile' : 'Take pile'}</button>
-    </div>
-    <div class="turn-action-row secondary">
-      <button data-action="turn-lay" ${mine && selectedCards.length >= 3 ? '' : 'disabled'}>Lay selected</button>
-      <button data-action="turn-throw" ${mine && selectedCards.length === 1 ? '' : 'disabled'}>Throw</button>
-    </div>
-    <small>Select cards in your hand or drag them to play.</small>
-  </section>`;
+      !humanTurnReady() || !selected.size) return '';
+  const cards = G.hands[0].filter(c => selected.has(c.id));
+  if (!cards.length) return '';
+  return `<div class="selection-actions" aria-label="Selected cards">
+    ${cards.length >= 3 ? '<button data-action="turn-lay">Lay selected</button>' : ''}
+    ${cards.length === 1 ? '<button data-action="turn-throw">Throw</button>' : ''}
+    <button data-action="clear-selection">Clear</button>
+  </div>`;
 }
 
 function ser9aAskBannerHTML() {
@@ -3455,19 +3388,19 @@ function gameHTML() {
     ${controlsHTML()}
     ${chipHTML(1)}${chipHTML(2)}${chipHTML(3)}${youChipHTML()}
     ${reactBarHTML()}
-    ${fansHTML()}
+
     ${feltMeldsHTML()}
     ${timerHTML()}
-    <div class="zone pile ${G.deuxieme && !G.ser9a ? 'locked' : ''} ${pileDisabled ? 'is-disabled' : ''}" data-zone="pile" data-action="take-pile" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : G.deuxieme ? 'Deuxième: this card cannot be taken' : myTurn ? 'Thrown pile' : 'Wait for your turn'}"></div>
+    <div class="zone pile ${G.deuxieme && !G.ser9a ? 'locked' : ''} ${pileDisabled ? 'is-disabled' : ''}" role="button" tabindex="0" aria-label="Take from thrown pile" data-zone="pile" data-action="take-pile" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : G.deuxieme ? 'Deuxième: this card cannot be taken' : myTurn ? 'Thrown pile' : 'Wait for your turn'}"></div>
     ${pileHTML()}
     ${G.deuxieme && G.pile.length ? `<div class="deux-badge" role="status" aria-live="polite"><b>Deuxième</b><span>the thrown card is locked</span></div>` : ''}
     ${meldslotsHTML()}
     ${counterHTML()}
     ${G.ser9a ? ser9aBadgeHTML(myMax) : ''}
-    ${turnActionsHTML()}
+    ${selectionActionsHTML()}
     <div class="zone hand" data-zone="hand"></div>
     ${handHTML()}
-    <div class="deck-stack ${(G.ser9a ? !ser9aStealStatus().ok : deckDisabled) ? 'is-disabled' : ''} ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : !myTurn && G.phase === 'play' ? 'Wait for your turn' : 'The deck — drag to your hand'}"></div>
+    <div class="deck-stack ${(G.ser9a ? !ser9aStealStatus().ok : deckDisabled) ? 'is-disabled' : ''} ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" role="button" tabindex="0" aria-label="Draw from deck" data-drag="stock" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : !myTurn && G.phase === 'play' ? 'Wait for your turn' : 'The deck — drag to your hand'}"></div>
     ${scoresHTML()}
     ${dualChatHTML()}
     ${ser9aAskBannerHTML()}
@@ -3488,7 +3421,7 @@ const HELP_ROWS = [
   ],
   [
     'Opening (Man3a)',
-    'Lay runs and sets worth at least the Man3a score — 71 by default, set in Settings — with a pure run — no Joker — among them. Every new Man3a must beat the last one laid by a single point, and you keep at least one card in hand. Drop the cards on one of the five slots in front of you. If the latest thrown card lets you open Man3a right away, take it from the pile instead of drawing.',
+    'Lay runs and sets worth at least the Man3a score — 71 by default, set in Settings — with a pure run — no Joker — among them. Every new Man3a must beat the last one laid by a single point, and you keep at least one card in hand. Drop the cards on the meld area in front of you. If the latest thrown card lets you open Man3a right away, take it from the pile instead of drawing.',
   ],
   [
     'Draw to 15 first',
@@ -5030,11 +4963,17 @@ function render() {
   const prevHand = captureHandState();
   const prevPending = capturePendingState();
   const chatFocus = captureChatInput();
+  const oldRail = stage.querySelector('.meld-rail-scroll');
+  const railLeft = oldRail?.scrollLeft || 0;
+  const railAtEnd = oldRail && oldRail.scrollWidth > oldRail.clientWidth &&
+    railLeft + oldRail.clientWidth >= oldRail.scrollWidth - 4;
   let html;
   if (G) html = gameHTML();
   else if (isOnlineScreen()) html = menuShell(onlinePanelHTML());
   else html = menuHTML();
   stage.innerHTML = html;
+  const rail = stage.querySelector('.meld-rail-scroll');
+  if (rail) rail.scrollLeft = railAtEnd ? rail.scrollWidth : railLeft;
   document.body.classList.toggle('menu-active', !G);
   restoreChatInput(chatFocus);
   if (G) {
@@ -5063,6 +5002,11 @@ document.addEventListener('click', (e) => {
   sound.unlock();
   music.userGesture();
   const a = el.dataset.action;
+  if (a === 'clear-selection') {
+    selected.clear();
+    render();
+    return;
+  }
   if (a === 'pick-mode' && !G) {
     SETTINGS.ser9a = el.dataset.mode === 'ser9a';
     saveSettings();
@@ -5420,6 +5364,19 @@ document.addEventListener('submit', (e) => {
 // ---------- Keyboard: Esc toggles pause, Tab stays inside the pause dialog ----------
 
 window.addEventListener('keydown', (e) => {
+  if (G && !paused && (e.key === 'Enter' || e.key === ' ')) {
+    if (e.target?.closest?.('[data-drag="stock"]')) {
+      e.preventDefault();
+      if (G.ser9a) ser9aDeckSteal();
+      else humanDraw();
+      return;
+    }
+    if (e.target?.closest?.('[data-action="take-pile"]')) {
+      e.preventDefault();
+      takeLatestCard();
+      return;
+    }
+  }
   const cardEl = e.target?.closest?.('.handcard[data-id]');
   if (cardEl && (e.key === 'Enter' || e.key === ' ') && G && !paused) {
     e.preventDefault();
