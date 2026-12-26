@@ -85,7 +85,7 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
   <button class="pick-bar" id="pick-bar" hidden>Click an element · Cancel</button>
   <aside class="panel" id="panel" hidden aria-label="Developer tools">
     <header><div><h2>Developer tools</h2><p class="sub">Local development only · Ctrl + Shift + D</p></div><button id="close" aria-label="Close developer tools">✕</button></header>
-    <nav role="tablist"><button data-tab="visual" role="tab" aria-selected="true">Visuals</button><button data-tab="rules" role="tab" aria-selected="false">Rules</button><button data-tab="state" role="tab" aria-selected="false">State</button><button data-tab="errors" role="tab" aria-selected="false">Errors <span id="error-count">0</span></button></nav>
+    <nav role="tablist"><button data-tab="visual" role="tab" aria-selected="true">Visuals</button><button data-tab="layout" role="tab" aria-selected="false">Layout</button><button data-tab="rules" role="tab" aria-selected="false">Rules</button><button data-tab="state" role="tab" aria-selected="false">State</button><button data-tab="errors" role="tab" aria-selected="false">Errors <span id="error-count">0</span></button></nav>
     <main>
       <div data-page="visual">
         <section><h3>Click editor</h3><p class="sub">Pick an element on the page, then drag it or its resize handle. Changes are saved in this browser.</p>
@@ -96,6 +96,11 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
             <label>Text color <input type="color" id="picked-text"></label>
             <label>Border color <input type="color" id="picked-border"></label>
             <label class="range">Size <output id="picked-size-val"></output><input type="range" id="picked-size" min="50" max="200"></label>
+            <label class="range">Brightness <output id="picked-brightness-val"></output><input type="range" id="picked-brightness" min="30" max="180"></label>
+            <label class="range">Opacity <output id="picked-opacity-val"></output><input type="range" id="picked-opacity" min="20" max="100"></label>
+            <label class="range">Rotation <output id="picked-rotate-val"></output><input type="range" id="picked-rotate" min="-45" max="45"></label>
+            <label>Horizontal offset <input type="number" id="picked-x" min="-2000" max="2000"></label>
+            <label>Vertical offset <input type="number" id="picked-y" min="-2000" max="2000"></label>
             <div class="row"><button id="reset-picked">Reset selection</button><button id="reset-editor">Reset editor changes</button></div>
           </div>
         </section>
@@ -109,6 +114,20 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
           <div id="group-ranges"></div>
           <div class="row"><button id="reset-group">Reset panel</button><button id="reset-visual">Reset visuals</button></div>
         </section>
+        <section><h3>Save or share settings</h3><p class="sub">Copy the settings below to keep a backup or send your design changes.</p>
+          <textarea id="visual-config" rows="5" aria-label="Visual settings JSON" placeholder="Export settings or paste a backup"></textarea>
+          <div class="row"><button id="export-visual">Export to text</button><button id="import-visual">Import text</button></div>
+          <p class="sub" id="config-status" role="status"></p>
+        </section>
+      </div>
+      <div data-page="layout" hidden>
+        <section><h3>Table layout</h3><p class="sub">Adjust card spacing and size live. Changes are saved in this browser.</p>
+          <div class="row"><button data-layout-preset="compact">Compact</button><button data-layout-preset="spacious">Spacious</button><button data-layout-preset="default">Reset</button></div>
+        </section>
+        <section><h3>Man3a spaces</h3><div id="slot-layout"></div></section>
+        <section><h3>Opponent hands</h3><div id="back-layout"></div></section>
+        <section><h3>Your hand</h3><div id="hand-layout"></div></section>
+        <p class="sub" id="layout-status" role="status"></p>
       </div>
       <div data-page="rules" hidden>
         <section><h3>Local match settings</h3><p class="sub">Saved for the next local match. Restart to apply mode and opening settings.</p>
@@ -161,6 +180,7 @@ for (const btn of root.querySelectorAll('[data-tab]')) btn.onclick = () => {
   for (const p of root.querySelectorAll('[data-page]')) p.hidden = p.dataset.page !== tab;
   if (tab === 'state') refreshState();
   if (tab === 'errors') refreshErrors();
+  if (tab === 'layout') syncLayout();
 };
 $('global').value = prefs.brightness;
 $('global-val').textContent = prefs.brightness + '%';
@@ -197,6 +217,78 @@ $('reset-visual').onclick = () => {
 syncGroup();
 
 const api = () => window.__rami;
+const layoutFields = [
+  ['slotCardWidth', 'Card size', 'px', 'slot-layout'],
+  ['slotOverlap', 'Card overlap', 'px', 'slot-layout'],
+  ['slotGap', 'Space between slots', 'px', 'slot-layout'],
+  ['backWidth', 'Card-back size', 'px', 'back-layout'],
+  ['backSpread', 'Fan spread', 'px', 'back-layout'],
+  ['handSpread', 'Fan spread', '%', 'hand-layout'],
+  ['handLift', 'Fan curve', '%', 'hand-layout'],
+];
+function syncLayout() {
+  const a = api();
+  if (!a?.tableLayout) {
+    $('layout-status').textContent = 'Open the local game page to edit the table layout.';
+    return;
+  }
+  const values = a.tableLayout, limits = a.tableLayoutLimits;
+  for (const id of ['slot-layout', 'back-layout', 'hand-layout']) $(id).innerHTML = '';
+  for (const [key, label, unit, parent] of layoutFields) {
+    const [min, max] = limits[key];
+    const row = document.createElement('label');
+    row.className = 'range';
+    row.innerHTML = `${label} <output>${values[key]}${unit}</output><input type="range" min="${min}" max="${max}" value="${values[key]}" aria-label="${label}">`;
+    row.querySelector('input').oninput = e => {
+      const result = a.setTableLayout({ [key]: +e.target.value });
+      row.querySelector('output').textContent = result[key] + unit;
+      $('layout-status').textContent = 'Saved in this browser.';
+    };
+    $(parent).append(row);
+  }
+  $('layout-status').textContent = 'Changes apply to the local table immediately.';
+}
+for (const btn of root.querySelectorAll('[data-layout-preset]')) btn.onclick = () => {
+  const a = api();
+  if (!a?.tableLayoutDefaults) return;
+  const presets = {
+    default: {},
+    compact: { slotCardWidth: 56, slotOverlap: 18, slotGap: 6, backWidth: 34, backSpread: 90, handSpread: 80, handLift: 70 },
+    spacious: { slotCardWidth: 76, slotOverlap: 12, slotGap: 20, backWidth: 50, backSpread: 165, handSpread: 125, handLift: 120 },
+  };
+  a.setTableLayout({ ...a.tableLayoutDefaults, ...presets[btn.dataset.layoutPreset] });
+  syncLayout();
+  $('layout-status').textContent = 'Layout preset saved.';
+};
+window.addEventListener('rami-dev-ready', () => { if (tab === 'layout') syncLayout(); });
+$('export-visual').onclick = () => {
+  $('visual-config').value = JSON.stringify({ version: 1, visuals: prefs, editor: editor.getEdits(), layout: api()?.tableLayout }, null, 2);
+  $('visual-config').select();
+  $('config-status').textContent = 'Settings ready to copy.';
+};
+$('import-visual').onclick = () => {
+  try {
+    const data = JSON.parse($('visual-config').value);
+    if (data?.version !== 1 || !data.visuals || typeof data.visuals !== 'object') throw new Error();
+    const v = data.visuals;
+    const next = { brightness: clamp(v.brightness, 25, 180, 100), accent: '#9ce6c9', outlines: v.outlines === true, groups: {} };
+    if (/^#[0-9a-f]{6}$/i.test(v.accent)) next.accent = v.accent;
+    for (const name of Object.keys(groups)) {
+      const src = v.groups?.[name] || {};
+      const p = defaults();
+      for (const [prop, [min, max]] of Object.entries(limits)) p[prop] = clamp(src[prop] ?? p[prop], min, max, p[prop]);
+      p.visible = src.visible !== false;
+      next.groups[name] = p;
+    }
+    prefs = next;
+    editor.setEdits(data.editor);
+    if (data.layout && api()?.tableLayoutDefaults) api().setTableLayout({ ...api().tableLayoutDefaults, ...data.layout });
+    $('global').value = prefs.brightness; $('global-val').textContent = prefs.brightness + '%';
+    $('accent').value = prefs.accent; $('outlines').checked = prefs.outlines;
+    syncGroup(); update();
+    $('config-status').textContent = 'Settings imported and saved.';
+  } catch { $('config-status').textContent = 'Could not import. Paste a valid exported settings file.'; }
+};
 function syncRules() {
   const a = api();
   if (!a) { $('rule-status').textContent = 'Open the game page to edit local rules.'; return; }

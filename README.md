@@ -43,10 +43,19 @@ empty seats, spectators) served by a small Rust + Axum WebSocket server.
 npm start
 ```
 
-Open http://127.0.0.1:4174/ (landing page) or
-http://127.0.0.1:4174/app/ in a browser. No install step and no dependencies
+Open http://127.0.0.1:4173/ (landing page) or
+http://127.0.0.1:4173/app/ in a browser. No install step and no dependencies
 (Node 18+); the server is only needed because the app loads ES modules and
 shared assets.
+
+## Developer tools
+
+Open the local game page and choose **Dev tools** at the top right, or press
+Ctrl+Shift+D. The Layout tab adjusts Man3a cards, opponent fans and your hand.
+Visuals provides a click editor, panel controls and settings export/import.
+Changes are saved in that browser. Developer tools are unavailable on the
+production site. To use another port, run `node server/dev-server.mjs 4297`
+and open http://127.0.0.1:4297/app/.
 
 Local play is one human against Sinek, Am Salah and Khalti Zohra: pick a target
 (601, 1001, 1201, 1501), vote frich, then drag and drop. The table scales to fill

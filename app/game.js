@@ -100,6 +100,27 @@ const W_HAND = 92;
 const W_MELD = 92;
 const W_PILE = 80;
 const W_PEND = W_HAND;
+// Layout controls are loaded only by the local development server.
+const TABLE_LAYOUT_DEFAULTS = {
+  slotCardWidth: 68, slotOverlap: 22, slotGap: 12,
+  backWidth: 44, backSpread: 144, handSpread: 100, handLift: 100,
+};
+const TABLE_LAYOUT_LIMITS = {
+  slotCardWidth: [52, 80], slotOverlap: [0, 36], slotGap: [4, 28],
+  backWidth: [28, 56], backSpread: [70, 170], handSpread: [75, 140], handLift: [0, 150],
+};
+let tableLayout = { ...TABLE_LAYOUT_DEFAULTS };
+let layoutRenderFrame = 0;
+function validTableLayout(values) {
+  const result = { ...TABLE_LAYOUT_DEFAULTS };
+  for (const [key, [min, max]] of Object.entries(TABLE_LAYOUT_LIMITS)) {
+    if (Number.isFinite(Number(values?.[key]))) result[key] = Math.round(Math.max(min, Math.min(max, Number(values[key]))));
+  }
+  return result;
+}
+if (window.RAMI_DEVTOOLS === true) {
+  try { tableLayout = validTableLayout(JSON.parse(localStorage.getItem('rami:table-layout:v1') || '{}')); } catch {}
+}
 const W_STOCK = 74;
 const W_FLY = 80;
 const HAND_STEP_MAX = 58;
@@ -724,7 +745,8 @@ function panFor(p) {
 // inside the frame. Staged cards leave the hand and the rest close up.
 function handSlotInfo(n) {
   const count = Math.max(1, n);
-  const step = count > 1 ? Math.min(HAND_STEP_MAX, Math.max(HAND_MIN_STEP, (HAND_MAX_W - W_HAND) / (count - 1))) : HAND_STEP_MAX;
+  const spread = tableLayout.handSpread / 100;
+  const step = count > 1 ? Math.min(HAND_STEP_MAX * spread, Math.max(HAND_MIN_STEP, (HAND_MAX_W - W_HAND) / (count - 1))) : HAND_STEP_MAX * spread;
   const total = (count - 1) * step + W_HAND;
   return { step, start: HAND_CX - total / 2 };
 }
@@ -732,7 +754,7 @@ function handSlotInfo(n) {
 function slotOf(i, n = 15) {
   const { step, start } = handSlotInfo(n);
   const k = i - (n - 1) / 2;
-  const lift = Math.min(28, k * k * 0.55);
+  const lift = Math.min(42, Math.min(28, k * k * 0.55) * tableLayout.handLift / 100);
   const rot = clamp(k * 1.5, -11, 11);
   return { left: start + i * step, top: HAND_BASE + lift, rot };
 }
@@ -2988,11 +3010,12 @@ function opponentHandHTML(seat) {
     const count = countFor(seat);
     if (!count || isSeatKicked(seat)) return '';
     const shown = Math.min(count, 19);
-    const step = shown > 1 ? Math.min(9, 144 / (shown - 1)) : 0;
-    const width = 44 + (shown - 1) * step;
+    const back = tableLayout.backWidth;
+    const step = shown > 1 ? Math.min(14, tableLayout.backSpread / (shown - 1)) : 0;
+    const width = back + (shown - 1) * step;
     const cards = Array.from({ length: shown }, (_, i) => {
       const k = i - (shown - 1) / 2;
-      return `<i class="back3d" style="left:${i * step}px;top:${Math.min(10, k * k * .12)}px;transform:rotate(${k * 1.7}deg);z-index:${i}"></i>`;
+      return `<i class="back3d" style="left:${i * step}px;width:${back}px;height:${back * CARD_R}px;top:${Math.min(10, k * k * .12)}px;transform:rotate(${k * 1.7}deg);z-index:${i}"></i>`;
     }).join('');
     return `<div class="opponent-hand opponent-hand-${seat}" role="img" aria-label="${escapeHTML(NAMES[seat])}: ${count} hidden cards"><div class="opponent-fan" style="width:${width}px">${cards}</div></div>`;
 }
@@ -3101,7 +3124,7 @@ function meldslotsHTML() {
     slots[idx].push(item);
     for (const c of item.group) meldSlotHints.set(c.id, idx);
   }
-  const w = 68, lap = 22;
+  const w = tableLayout.slotCardWidth, lap = tableLayout.slotOverlap;
   const spaces = slots.map((items, slot) => {
     const cards = items.map(item => {
       if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
@@ -3114,7 +3137,7 @@ function meldslotsHTML() {
       <div class="man3a-slot-cards" tabindex="0">${cards || '<span class="slot-empty">Drop meld</span>'}</div>
     </div>`;
   }).join('');
-  return `<div class="man3a-slots" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px">${spaces}</div>`;
+  return `<div class="man3a-slots" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px;--slot-gap:${tableLayout.slotGap}px">${spaces}</div>`;
 }
 
 function handHTML() {
@@ -5751,6 +5774,18 @@ if (window.RAMI_DEVTOOLS === true) window.__rami = {
   leaveOnline,
   get settings() { return { ...SETTINGS }; },
   get defaults() { return { ...DEFAULT_SETTINGS }; },
+  get tableLayout() { return { ...tableLayout }; },
+  get tableLayoutDefaults() { return { ...TABLE_LAYOUT_DEFAULTS }; },
+  get tableLayoutLimits() { return { ...TABLE_LAYOUT_LIMITS }; },
+  setTableLayout(values) {
+    tableLayout = validTableLayout({ ...tableLayout, ...values });
+    try { localStorage.setItem('rami:table-layout:v1', JSON.stringify(tableLayout)); } catch {}
+    if (!layoutRenderFrame) layoutRenderFrame = setTimeout(() => {
+      layoutRenderFrame = 0;
+      if (G) render();
+    }, 40);
+    return { ...tableLayout };
+  },
   get targets() { return [...TARGETS]; },
   setSettings(values) {
     if (onlineMode()) return false;
@@ -5795,3 +5830,4 @@ if (window.RAMI_DEVTOOLS === true) window.__rami = {
     return true;
   },
 };
+if (window.RAMI_DEVTOOLS === true) window.dispatchEvent(new Event('rami-dev-ready'));

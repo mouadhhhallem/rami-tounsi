@@ -178,7 +178,7 @@
 }
 
 /* Hidden hands sit beside each player's name. */
-.opponent-hand { position: absolute; width: 190px; height: 88px; z-index: 12; pointer-events: none; }
+.opponent-hand { position: absolute; width: 240px; height: 108px; z-index: 12; pointer-events: none; }
 .opponent-fan { position: relative; height: 80px; margin: 0 auto; }
 .opponent-fan .back3d {
   position: absolute; width: 44px; height: 76px; border-radius: 5px;
@@ -205,7 +205,7 @@
 /* Four independent felt spaces for laying melds. */
 .man3a-slots {
   position: absolute; z-index: 14; display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+  grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--slot-gap, 12px);
   pointer-events: none;
 }
 .man3a-slot {

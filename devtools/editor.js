@@ -78,6 +78,9 @@ export function installVisualEditor(root, host) {
       const size = clamp(Number(p.size) || 100, 50, 200);
       if (x || y) rules.push(`translate: ${x}px ${y}px !important`);
       if (size !== 100) rules.push(`scale: ${size / 100} !important`);
+      if (Number.isFinite(p.rotate) && p.rotate) rules.push(`rotate: ${clamp(p.rotate, -45, 45)}deg !important`);
+      if (Number.isFinite(p.brightness) && p.brightness !== 100) rules.push(`filter: brightness(${clamp(p.brightness, 30, 180)}%) !important`);
+      if (Number.isFinite(p.opacity) && p.opacity !== 100) rules.push(`opacity: ${clamp(p.opacity, 20, 100) / 100} !important`);
       if (validColor(p.bg)) {
         rules.push(`background-color: ${p.bg} !important`);
         // Preserve card artwork when changing the card's surrounding color.
@@ -123,6 +126,12 @@ export function installVisualEditor(root, host) {
       $('picked-border').value = p.border || colorHex(computed?.borderColor, '#8cdec0');
       $('picked-size').value = p.size || 100;
       $('picked-size-val').textContent = (p.size || 100) + '%';
+      for (const [prop, fallback, unit] of [['brightness', 100, '%'], ['opacity', 100, '%'], ['rotate', 0, '°']]) {
+        $('picked-' + prop).value = p[prop] ?? fallback;
+        $('picked-' + prop + '-val').textContent = (p[prop] ?? fallback) + unit;
+      }
+      $('picked-x').value = p.x || 0;
+      $('picked-y').value = p.y || 0;
     }
     position();
   }
@@ -144,6 +153,14 @@ export function installVisualEditor(root, host) {
     if (!current()) return;
     current().size = +e.target.value; $('picked-size-val').textContent = e.target.value + '%'; apply(); persist();
   };
+  for (const [prop, unit] of [['brightness', '%'], ['opacity', '%'], ['rotate', '°'], ['x', ''], ['y', '']]) {
+    $('picked-' + prop).oninput = e => {
+      if (!current() || e.target.value === '') return;
+      current()[prop] = Number(e.target.value);
+      if (unit) $('picked-' + prop + '-val').textContent = e.target.value + unit;
+      apply(); persist();
+    };
+  }
   $('reset-picked').onclick = () => { if (selected) delete edits[selected.selector]; apply(); persist(); sync(); };
   function resetAll() { edits = {}; apply(); persist(); selected = null; picking = false; sync(); }
   $('reset-editor').onclick = resetAll;
@@ -191,5 +208,22 @@ export function installVisualEditor(root, host) {
     if (suppressClick && !e.composedPath().includes(host)) { e.preventDefault(); e.stopImmediatePropagation(); suppressClick = false; }
   }, true);
   apply();
-  return { setOpen(value) { open = value; if (!value) { picking = false; drag = null; $('pick-bar').hidden = true; } sync(); }, resetAll };
+  function setEdits(values) {
+    const next = {};
+    if (values && typeof values === 'object') for (const [selector, item] of Object.entries(values).slice(0, 200)) {
+      if (!item || selector.length > 1500) continue;
+      try { document.querySelector(selector); } catch { continue; }
+      const clean = initial();
+      for (const [prop, min, max] of [['x', -2000, 2000], ['y', -2000, 2000], ['size', 50, 200], ['brightness', 30, 180], ['opacity', 20, 100], ['rotate', -45, 45]]) {
+        if (Number.isFinite(item[prop])) clean[prop] = clamp(item[prop], min, max);
+      }
+      for (const prop of ['bg', 'text', 'border']) if (validColor(item[prop])) clean[prop] = item[prop];
+      next[selector] = clean;
+    }
+    edits = next; selected = null; apply(); persist(); sync();
+  }
+  return {
+    setOpen(value) { open = value; if (!value) { picking = false; drag = null; $('pick-bar').hidden = true; } sync(); },
+    resetAll, getEdits: () => structuredClone(edits), setEdits,
+  };
 }

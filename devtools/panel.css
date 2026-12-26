@@ -24,6 +24,7 @@ label.range input { grid-column: 1 / -1; width: 100%; accent-color: #94ddb8; }
 input[type=checkbox] { accent-color: #94ddb8; width: 17px; height: 17px; }
 input[type=number], select, input[type=color] { border: 1px solid #3a554a; border-radius: 8px; background: #10221b; color: #e9f4ed; padding: 7px; }
 select { width: 100%; } input[type=number] { width: 86px; }
+textarea { width: 100%; resize: vertical; background: #10221b; color: #e9f4ed; border: 1px solid #3a554a; border-radius: 8px; padding: 8px; font: 11px ui-monospace, monospace; margin-top: 8px; }
 .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 11px; color: #cde5d5; margin: 6px 0 0; }
 .error { border-color: #8d5347; } .error b { color: #ffb9a4; }
