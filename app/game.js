@@ -29,10 +29,12 @@ import {
   ser9aStealPile,
   ser9aStealNeighbor,
   ser9aGiveCard,
+  isPlayerCheating,
 } from '../engine/rami-table.js';
 import { cardFaceCssUri, isFaceArt } from '../assets/cardface.js';
 import { sound } from './sound.js';
 import { music } from './music.js';
+import { turnControlOptions } from './turn-controls.js';
 
 const NAMES = ['You', 'Sinek', 'Am Salah', 'Khalti Zohra'];
 const DEFAULT_NAMES = ['You', 'Sinek', 'Am Salah', 'Khalti Zohra'];
@@ -98,7 +100,7 @@ const CARD_R = 1.72; // height / width of every card
 const W_HAND = 92;
 const W_MELD = 68;
 const W_PILE = 80;
-const W_PEND = 52;
+const W_PEND = 88;
 const W_STOCK = 74;
 const W_FLY = 80;
 const HAND_STEP_MAX = 58;
@@ -123,7 +125,6 @@ let DECK = { x: 1358, y: 668 };
 let PILE = { x: 720, y: 424 };
 let SLOT_ROW = { x: 330, y: 570, w: 780, h: 122 };
 const SLOT_COUNT = 5;
-const SLOT_W = 148;
 const SLOT_GAP = 8;
 
 // Sprite atlas (assets/cards-spritesheet.jpeg, 1232 x 1280, 6 rows).
@@ -224,7 +225,8 @@ function layout() {
   HAND_BASE = FH - 196;
   DECK = { x: FW - 82, y: FH - 232 };
   PILE = { x: FW / 2, y: FH / 2 - 26 };
-  SLOT_ROW = { x: FW / 2 - 390, y: FH - 330, w: 780, h: 122 };
+  const stageWidth = Math.min(1040, FW - 420);
+  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 416, w: stageWidth, h: 176 };
   root.style.setProperty('--s', s);
   root.style.setProperty('--fw', FW + 'px');
   root.style.setProperty('--fh', FH + 'px');
@@ -787,12 +789,12 @@ function scatterOf(card, fromTop) {
   const b = ((h >>> 10) % 991) / 991;
   const c = ((h >>> 20) % 983) / 983;
   const s = ((h >>> 27) % 127) / 127;
-  const spread = 1 + Math.min(fromTop, 7) * 0.55;
+  const spread = 1.65;
   return {
     dx: (a - 0.5) * 46 * spread,
     dy: (b - 0.5) * 30 * spread,
     rot: (c - 0.5) * 26 * spread,
-    lift: fromTop * 0.6,
+    lift: 0,
     // Each thrown card gets its own size once (stable for the whole round,
     // including when it is thrown again after being stolen or reshuffled).
     size: 0.86 + s * 0.24,
@@ -1015,14 +1017,14 @@ function announceTurn(flash = '') {
     const base = G.farchaOption
       ? 'Farcha! Drag a card to the Tapis to lay your melds, then throw your last card.'
       : locked
-        ? `Your turn: ${cardName(top)} stays locked (Deuxième). ${refill ? 'Drag el carta to shuffle the thrown pile and draw.' : 'Drag el carta to your hand.'}`
+        ? `Your turn: ${cardName(top)} stays locked (Deuxième). ${refill ? 'Drag the deck to shuffle the thrown pile and draw.' : 'Drag the deck to your hand.'}`
         : offer
           ? offer.canFarcha
-            ? `Your turn: take ${cardName(offer.card)} from the pile to Farcha, or drag el carta to your hand.`
-            : `Your turn: take ${cardName(offer.card)} from the pile to open Man3a, or drag el carta to your hand.`
+            ? `Your turn: take ${cardName(offer.card)} from the pile to Farcha, or drag the deck to your hand.`
+            : `Your turn: take ${cardName(offer.card)} from the pile to open Man3a, or drag the deck to your hand.`
           : refill
-            ? 'Your turn: el carta is empty. Drag it to shuffle the thrown pile into a new el carta and draw.'
-            : 'Your turn: drag a card from el carta to your hand.';
+            ? 'Your turn: the deck is empty. Drag it to shuffle the thrown pile into a new deck and draw.'
+            : 'Your turn: drag a card from the deck to your hand.';
     G.msg = pre + base;
     render();
     return;
@@ -1222,7 +1224,7 @@ function scheduleBotTurn() {
   }, 900);
 }
 
-// Timer ran out for the human: the adapter draws from el carta if needed and
+// Timer ran out for the human: the adapter draws from the deck if needed and
 // throws a random normal card (never the smart bot choice).
 function autoPlay() {
   if (onlineMode()) return;
@@ -1372,7 +1374,7 @@ function humanDraw() {
   if (reshuffled) sound.shuffle();
   sound.draw(0.2);
   G.msg = reshuffled
-    ? `El carta was empty: shuffled the thrown pile into a new deck and drew ${cardName(res.card)}. Lay melds on the Tapis, or throw a card.`
+    ? `The deck was empty: shuffled the thrown pile into a new deck and drew ${cardName(res.card)}. Lay melds on the Tapis, or throw a card.`
     : `You drew ${cardName(res.card)}. Lay melds on the Tapis, or drag a card to the thrown pile to throw.`;
   render();
   enterIds = new Set();
@@ -1382,15 +1384,17 @@ function humanDraw() {
 
 // Take the latest thrown card. Strictly gated to your turn!
 function takeLatestCard() {
+  // Ser9a permits one out-of-turn pile steal. The normal take rule remains
+  // restricted to the active player.
+  if (ser9aReady()) {
+    ser9aPileSteal();
+    return;
+  }
   if (!humanTurnReady()) {
     if (G && G.phase === 'play' && !G.over && G.turn !== 0) {
       sound.error();
       toast(`Wait for your turn (${NAMES[G.turn]} is playing).`);
     }
-    return;
-  }
-  if (ser9aReady()) {
-    ser9aPileSteal();
     return;
   }
   const offer = takeOffer();
@@ -1688,10 +1692,13 @@ function hideEjection() {
 
 function triggerVoteKick(targetSeat) {
   if (!G || paused || G.phase === 'dealing' || G.over) return;
-  // Vote-to-kick is for offline bot games only, never online.
-  if (onlineMode()) return;
   if (targetSeat < 1 || targetSeat > 3 || isSeatKicked(targetSeat)) return;
   if (G.phase !== 'play' || G.jokerPlan || G.showResult) return;
+  if (onlineMode()) {
+    if (!online.spectator && !hasMyKickVote(targetSeat)) sendAction('vote_kick', { target: targetSeat });
+    return;
+  }
+  if (hasMyKickVote(targetSeat)) return;
   // Keep at least one opponent at the table: kicking the last bot would leave
   // the human playing alone with no turn order.
   const remainingSeats = [0, 1, 2, 3].filter((s) => s !== targetSeat && !isSeatKicked(s));
@@ -1702,15 +1709,23 @@ function triggerVoteKick(targetSeat) {
     return;
   }
   sound.voteAlarm();
-  // One click, one kick: you can never vote twice for the same player.
   kickVotes[targetSeat] = [0];
+  const wasCheating = isPlayerCheating(G, targetSeat) || cheatedSeats.has(targetSeat);
+  const otherVoters = remainingSeats.filter(s => s !== 0 && !isSeatKicked(s));
+  for (const voter of otherVoters) {
+    if (wasCheating || Math.random() < 0.35) kickVotes[targetSeat].push(voter);
+  }
+  if (kickVotes[targetSeat].length < 2) {
+    toast(`Vote to kick ${NAMES[targetSeat]}: 1/2`);
+    render();
+    return;
+  }
   kickedSeats.add(targetSeat);
   if (Array.isArray(G.kicked)) G.kicked[targetSeat] = true;
   else {
     G.kicked = [false, false, false, false];
     for (const s of kickedSeats) G.kicked[s] = true;
   }
-  const wasCheating = cheatedSeats.has(targetSeat) || (G.ser9a && G.ser9aStole === targetSeat);
   if (activeAsk && (activeAsk.from === targetSeat || activeAsk.to === targetSeat)) activeAsk = null;
   if (airShow && (airShow.from === targetSeat || airShow.to === targetSeat)) airShow = null;
   showEjection({ targetSeat, name: NAMES[targetSeat], wasCheating, remainingSeats });
@@ -1865,7 +1880,7 @@ function ser9aDeckSteal() {
   const to = handSlotCenterId(G, res.card.id, []);
   ser9aFly(res.card, DECK, to, 'deck');
   sound.steal(0.35);
-  G.msg = `You stole ${cardName(res.card)} from el carta (${G.hands[0].length}/${maxH}).`;
+  G.msg = `You stole ${cardName(res.card)} from the deck (${G.hands[0].length}/${maxH}).`;
   render();
 }
 
@@ -2516,11 +2531,11 @@ function onPointerDown(e) {
     cards = [card];
   } else if (kind === 'stock') {
     card = G.stock[G.stock.length - 1] || null;
-    // When el carta is empty, drawing shuffles the thrown pile into a new el
-    // carta (engine draw), so the deck stays draggable as long as cards remain.
+    // When the deck is empty, drawing shuffles the thrown pile into a new
+    // deck, so it stays draggable as long as cards remain.
     if (stockLeft() <= 0 && !G.pile.length) {
       sound.error();
-      G.msg = 'El carta is empty and there is nothing on the pile to reshuffle.';
+      G.msg = 'The deck is empty and there is nothing on the pile to reshuffle.';
       render();
       return;
     }
@@ -2537,7 +2552,7 @@ function onPointerDown(e) {
   const r = el.getBoundingClientRect();
   const fx = (e.clientX - r.left) / r.width;
   const fy = (e.clientY - r.top) / r.height;
-  const gw = kind === 'stock' ? W_STOCK : kind === 'pending' ? W_PEND : kind === 'air' ? 92 : W_HAND;
+  const gw = kind === 'stock' ? W_STOCK : kind === 'pending' ? (parseFloat(el.style.width) || W_PEND) : kind === 'air' ? 92 : W_HAND;
   const gh = gw * CARD_R;
   drag = {
     kind,
@@ -2844,10 +2859,9 @@ function chipHTML(i) {
   const steal = canSteal
     ? `<button class="steal-btn ${stealSt.ok ? '' : 'is-off'}" data-action="ser9a-steal" data-seat="${i}" title="${escapeHTML(stealSt.why)}" aria-label="Take a random card from ${escapeHTML(NAMES[i])}">Take</button>`
     : '';
-  // Vote-to-kick exists in bot games only: one click, one kick, never twice.
-  const canKick = !kicked && !onlineMode() && playing && !G.over && !G.jokerPlan && !G.showResult;
+  const canKick = !kicked && !(onlineMode() && online.spectator) && playing && !G.over && !G.jokerPlan && !G.showResult;
   const kickBtn = canKick
-    ? `<button class="kick-btn" data-action="vote-kick" data-seat="${i}" title="Kick ${escapeHTML(NAMES[i])} (bot games only)" aria-label="Kick ${escapeHTML(NAMES[i])}">Kick</button>`
+    ? `<button class="kick-btn" data-action="vote-kick" data-seat="${i}" ${hasMyKickVote(i) ? 'disabled' : ''} title="Vote to kick ${escapeHTML(NAMES[i])}" aria-label="Vote to kick ${escapeHTML(NAMES[i])}">Vote kick ${kickVoteCount(i) ? `${kickVoteCount(i)}/2` : ''}</button>`
     : '';
   const actions = kickBtn || steal ? `<div class="chip-actions">${kickBtn}${steal}</div>` : '';
   return `<div class="chip ${cls} ${active && playing ? 'active' : ''} ${kicked ? 'kicked' : ''} ${actions ? 'has-actions' : ''}" data-seat="${i}">
@@ -2984,14 +2998,22 @@ function meldslotsHTML() {
     ...meldEntries(0).map((x) => ({ kind: 'meld', ...x })),
     ...pendingGroups().map((group) => ({ kind: 'pending', group })),
   ];
-  const buckets = Array.from({ length: SLOT_COUNT }, () => []);
-  items.forEach((item, i) => buckets[i % SLOT_COUNT].push(item));
+  const count = Math.min(SLOT_COUNT, Math.max(3, items.length));
+  const buckets = Array.from({ length: count }, () => []);
+  items.forEach((item, i) => {
+    const slot = items.length === 1 ? 1 : items.length === 2 ? i * 2 : i % count;
+    buckets[slot].push(item);
+  });
+  const slotWidth = Math.min(340, (SLOT_ROW.w - SLOT_GAP * (count - 1)) / count);
+  const rowX = SLOT_ROW.x + (SLOT_ROW.w - (slotWidth * count + SLOT_GAP * (count - 1))) / 2;
   let out = '';
-  for (let i = 0; i < SLOT_COUNT; i++) {
+  for (let i = 0; i < count; i++) {
     const list = buckets[i];
     const many = list.length > 1;
-    const w = many ? 46 : 56;
-    const lap = many ? 20 : 26;
+    const cardCount = Math.max(1, ...list.map(item => item.kind === 'meld' ? item.m.cards.length : item.group.length));
+    const w = many ? 72 : W_PEND;
+    const step = cardCount > 1 ? Math.min(w * .76, (slotWidth - 12 - w) / (cardCount - 1)) : w;
+    const lap = Math.max(0, w - step);
     const body = list.length
       ? `<div class="slot-stack">${list
           .map((item) => {
@@ -3005,8 +3027,8 @@ function meldslotsHTML() {
           })
           .join('')}</div>`
       : '';
-    const x = SLOT_ROW.x + i * (SLOT_W + SLOT_GAP);
-    out += `<div class="zone meldslot ${list.length ? 'has-item' : ''}" data-zone="stage" data-slot="${i}" style="left:${x}px;top:${SLOT_ROW.y}px;width:${SLOT_W}px;height:${SLOT_ROW.h}px">${body}</div>`;
+    const x = rowX + i * (slotWidth + SLOT_GAP);
+    out += `<div class="zone meldslot ${list.length ? 'has-item' : ''}" data-zone="stage" data-slot="${i}" style="left:${x}px;top:${SLOT_ROW.y}px;width:${slotWidth}px;height:${SLOT_ROW.h}px">${body}</div>`;
   }
   return out;
 }
@@ -3035,7 +3057,7 @@ function handHTML() {
         const dy = from.y - (s.top + h / 2);
         extra = `--dx:${dx.toFixed(1)}px;--dy:${dy.toFixed(1)}px;animation-delay:${enterDelay.get(c.id) || 0}ms;`;
       }
-      return `<div class="${cls}" data-drag="hand" data-id="${c.id}" style="left:${s.left}px;top:${s.top.toFixed(1)}px;--r:${s.rot.toFixed(2)}deg;z-index:${i + 1};${extra}${cardStyle(c, W_HAND)}"></div>`;
+      return `<div class="${cls}" role="button" tabindex="0" aria-label="${escapeHTML(cardName(c))}" aria-pressed="${sel}" data-drag="hand" data-id="${c.id}" style="left:${s.left}px;top:${s.top.toFixed(1)}px;--r:${s.rot.toFixed(2)}deg;z-index:${i + 1};${extra}${cardStyle(c, W_HAND)}"></div>`;
     })
     .join('');
 }
@@ -3045,7 +3067,7 @@ function pileHTML() {
   const h = W_PILE * CARD_R;
   const left = PILE.x - W_PILE / 2;
   const topY = PILE.y - h / 2;
-  const shown = G.pile.slice(-7);
+  const shown = G.pile;
   let out = `<div class="pilebase" style="left:${left}px;top:${(topY + 4).toFixed(1)}px;width:${W_PILE}px;height:${h.toFixed(1)}px"></div>`;
   shown.forEach((card, i) => {
     const fromTop = shown.length - 1 - i;
@@ -3295,6 +3317,37 @@ function ser9aBadgeHTML(myMax) {
   </div>`;
 }
 
+// Visible controls provide an alternative to dragging the deck and pile.
+function turnActionsHTML() {
+  if (G.phase !== 'play' || G.over || G.showResult || G.jokerPlan || paused ||
+      (onlineMode() && online.spectator) || isSeatKicked(0)) return '';
+  const mine = humanTurnReady();
+  const steal = G.ser9a ? ser9aStealStatus() : null;
+  const full = G.ser9a && G.hands[0].length >= ser9aMaxFor(0);
+  const actions = turnControlOptions({
+    mine, ser9a: G.ser9a, stealAllowed: !!steal?.ok, full: !!full,
+    first: G.jareyFirst, drawn: G.drawn, closing: G.farchaLaid,
+    stockCount: stockLeft(), pileCount: G.pile.length,
+    takeAvailable: !G.ser9a && !!takeOffer(),
+  });
+  const selectedCards = G.hands[0].filter(c => selected.has(c.id));
+  const hint = mine ? (G.jareyFirst ? 'Throw your first card.' : G.drawn || full || G.farchaLaid ? 'Lay a meld or throw a card.' : 'Draw a card to begin.') :
+    G.ser9a && steal?.ok ? 'You may steal once this round.' : 'Wait for your turn.';
+  return `<section class="turn-actions" aria-label="Turn actions">
+    <div class="turn-eyebrow"><i class="${mine ? 'is-mine' : ''}"></i>${mine ? 'Your turn' : 'Table turn'}</div>
+    ${mine && !G.jareyFirst && !G.drawn && !full && !G.farchaLaid ? '' : `<p>${escapeHTML(hint)}</p>`}
+    <div class="turn-action-row">
+      <button data-action="turn-stock" ${actions.stock ? '' : 'disabled'}>${G.ser9a ? 'Steal deck' : 'Draw'}</button>
+      <button data-action="turn-pile" ${actions.pile ? '' : 'disabled'}>${G.ser9a ? 'Steal pile' : 'Take pile'}</button>
+    </div>
+    <div class="turn-action-row secondary">
+      <button data-action="turn-lay" ${mine && selectedCards.length >= 3 ? '' : 'disabled'}>Lay selected</button>
+      <button data-action="turn-throw" ${mine && selectedCards.length === 1 ? '' : 'disabled'}>Throw</button>
+    </div>
+    <small>Select cards in your hand or drag them to play.</small>
+  </section>`;
+}
+
 function ser9aAskBannerHTML() {
   if (!activeAsk || !G || !G.ser9a || (onlineMode() && online.spectator)) return '';
   const card = normalizeAskCard(activeAsk.card);
@@ -3396,7 +3449,7 @@ function dualChatHTML() {
 function gameHTML() {
   const myTurn = humanTurnReady();
   const deckDisabled = G.phase === 'play' && !myTurn;
-  const pileDisabled = G.phase === 'play' && (!myTurn || G.deuxieme);
+  const pileDisabled = G.phase === 'play' && (G.ser9a ? !ser9aStealStatus().ok : (!myTurn || G.deuxieme));
   const myMax = G.ser9a ? ser9aMaxFor(0) : 15;
   return `<div class="frame-bg" aria-hidden="true"></div>
     ${controlsHTML()}
@@ -3405,15 +3458,16 @@ function gameHTML() {
     ${fansHTML()}
     ${feltMeldsHTML()}
     ${timerHTML()}
-    <div class="zone pile ${G.deuxieme ? 'locked' : ''} ${pileDisabled ? 'is-disabled' : ''}" data-zone="pile" data-action="take-pile" title="${G.deuxieme ? 'Deuxième: this card cannot be taken' : myTurn ? 'Thrown pile' : 'Wait for your turn'}"></div>
+    <div class="zone pile ${G.deuxieme && !G.ser9a ? 'locked' : ''} ${pileDisabled ? 'is-disabled' : ''}" data-zone="pile" data-action="take-pile" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : G.deuxieme ? 'Deuxième: this card cannot be taken' : myTurn ? 'Thrown pile' : 'Wait for your turn'}"></div>
     ${pileHTML()}
     ${G.deuxieme && G.pile.length ? `<div class="deux-badge" role="status" aria-live="polite"><b>Deuxième</b><span>the thrown card is locked</span></div>` : ''}
     ${meldslotsHTML()}
     ${counterHTML()}
     ${G.ser9a ? ser9aBadgeHTML(myMax) : ''}
+    ${turnActionsHTML()}
     <div class="zone hand" data-zone="hand"></div>
     ${handHTML()}
-    <div class="deck-stack ${deckDisabled ? 'is-disabled' : ''} ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${!myTurn && G.phase === 'play' ? 'Wait for your turn' : stockLeft() <= 0 && G.pile.length && !G.deal ? 'El carta is empty — drag to shuffle the thrown pile into a new el carta' : 'El carta — drag to your hand'}"></div>
+    <div class="deck-stack ${(G.ser9a ? !ser9aStealStatus().ok : deckDisabled) ? 'is-disabled' : ''} ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" data-drag="stock" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : !myTurn && G.phase === 'play' ? 'Wait for your turn' : 'The deck — drag to your hand'}"></div>
     ${scoresHTML()}
     ${dualChatHTML()}
     ${ser9aAskBannerHTML()}
@@ -3430,7 +3484,7 @@ function gameHTML() {
 const HELP_ROWS = [
   [
     'The deal',
-    'El Jarey takes three cards, then deals two at a time: fifteen for El Jarey, fourteen for everyone else. El Jarey throws first, then el carta comes into play. Every round the table votes frich: all four yes cancels the deal, one no plays on. The frich vote can be turned off in Settings.',
+    'El Jarey takes three cards, then deals two at a time: fifteen for El Jarey, fourteen for everyone else. El Jarey throws first, then the deck comes into play. Every round the table votes frich: all four yes cancels the deal, one no plays on. The frich vote can be turned off in Settings.',
   ],
   [
     'Opening (Man3a)',
@@ -3454,7 +3508,7 @@ const HELP_ROWS = [
   ],
   [
     'Deuxième',
-    'If you throw a card while still holding its identical twin — same rank and suit — call deuxième. That thrown card stays locked: the next player cannot take it for Man3a or Farcha and must draw from el carta instead.',
+    'If you throw a card while still holding its identical twin — same rank and suit — call deuxième. That thrown card stays locked: the next player cannot take it for Man3a or Farcha and must draw from the deck instead.',
   ],
   [
     'Kaf and X',
@@ -3466,11 +3520,11 @@ const HELP_ROWS = [
   ],
   [
     'At the table',
-    'Drag el carta into your hand; when it runs out, drag it to shuffle the thrown pile. Tap cards to select several, drag to reorder them even while another seat plays, and drag a run or set onto a slot to lay it. Throw by dragging a card to the centre pile or near the deck. In online rooms the chat sits under the scores. When the clock runs out (45 s by default, set in Settings), the table draws for you if needed and throws a random normal card. Esc or Menu pauses; fullscreen and the café radio sit in the corner.',
+    'Drag the deck into your hand; when it runs out, drag it to shuffle the thrown pile. Tap cards to select several, drag to reorder them even while another seat plays, and drag a run or set onto a slot to lay it. Throw by dragging a card to the centre pile or near the deck. In online rooms the chat sits under the scores. When the clock runs out (45 s by default, set in Settings), the table draws for you if needed and throws a random normal card. Esc or Menu pauses; fullscreen and the café radio sit in the corner.',
   ],
   [
     'Ser9a mode',
-    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). You throw only on your own turn — a steal never lets you throw out of turn. On your turn you may steal el carta, the thrown pile or a neighbour card instead of drawing (once, and not before El Jarey throws first), then lay, throw or close Farcha right away. Out of turn you get one steal per round. Use the chat dock (Table or Direct, no /name) to chat privately with your right or left neighbour and ask for a card: they can show it in the air — take it or send it back. Small chat and Give All stay private to the two players. Kick is for bot games only and needs one click.',
+    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). You throw only on your own turn — a steal never lets you throw out of turn. On your turn you may steal the deck, the thrown pile or a neighbour card instead of drawing (once, and not before El Jarey throws first), then lay, throw or close Farcha right away. Out of turn you get one steal per round. Use the chat dock (Table or Direct, no /name) to chat privately with your right or left neighbour and ask for a card: they can show it in the air — take it or send it back. Small chat and Give All stay private to the two players. Kick is for bot games only and needs one click.',
   ],
 ];
 
@@ -3484,8 +3538,13 @@ function menuHomeHTML() {
   const mSnap = music.snapshot();
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
     <p class="door-ar" lang="ar" dir="rtl">أهلاً وسهلاً</p>
-    <h2 id="menu-title">The table is set.</h2>
+    <h2 id="menu-title">Choose your table.</h2>
     <p class="door-lede">Four seats, 108 cards and a lantern-lit room in Sidi Bou Said. Open a private table and send the link to friends, or sit down with the house regulars.</p>
+    <div class="mode-picker" role="group" aria-label="Game mode">
+      <button data-action="pick-mode" data-mode="classic" aria-pressed="${!SETTINGS.ser9a}"><b>Classic</b><small>Traditional play</small></button>
+      <button data-action="pick-mode" data-mode="ser9a" aria-pressed="${SETTINGS.ser9a}"><b>Ser9a</b><small>Steals &amp; whispers</small></button>
+    </div>
+    <p class="mode-note">Mode applies to local games. Set online rules in the room lobby.</p>
     <div class="door-actions">
       <button class="m-btn brass" data-action="online-create">Open an online table</button>
       <button class="m-btn online" data-action="online-join">Join with a room code</button>
@@ -3498,7 +3557,7 @@ function menuHomeHTML() {
         <button class="m-btn ghost small fsbtn ${isFullscreen() ? 'is-on' : ''}" data-action="fullscreen" title="${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}" aria-label="${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}" aria-pressed="${isFullscreen()}">${FS_ENTER_ICON}${FS_EXIT_ICON}<span class="fs-label">${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}</span></button>
       </div>
     </div>
-    <a class="door-link" href="../">Back to Dar Rami</a>
+    <a class="door-link" href="../">Back to Tunisian Rami</a>
     <p class="door-note">Online 2–4 friends · house bots fill empty seats · Local 1 + 3 bots · no account needed</p>`;
 }
 
@@ -3562,11 +3621,11 @@ function menuShell(panelHTML) {
     <div class="menu-shade" aria-hidden="true"></div>
     <div class="menu-wrap">
       <div class="menu-left">
-        <a class="m-brand" href="../" aria-label="Dar Rami, home">
+        <a class="m-brand" href="../" aria-label="Tunisian Rami, home">
           <svg aria-hidden="true"><use href="#star8"/></svg>
-          <span><b lang="ar" dir="rtl">دار رامي</b><em>Dar Rami</em></span>
+          <span><b lang="ar" dir="rtl">رامي تونسي</b><em>TUNISIAN RAMI</em></span>
         </a>
-        <p class="m-kicker"><svg aria-hidden="true"><use href="#star8"/></svg><span lang="ar" dir="rtl">رمضان كريم</span> — Ramadan nights at Dar Rami</p>
+        <p class="m-kicker"><svg aria-hidden="true"><use href="#star8"/></svg><span lang="ar" dir="rtl">رمضان كريم</span> — Ramadan nights at Tunisian Rami</p>
         <h1 class="m-title">Pull up<br><span>a chair.</span></h1>
         <p class="m-lede">Tunisian Rami at a Sidi Bou Said table. Share a private room with friends or face the house regulars, one lantern-lit table, no sign-up.</p>
         <ul class="m-facts"><li>4 seats</li><li>108 cards</li><li>45-second turns</li><li>71 to open</li></ul>
@@ -3623,7 +3682,7 @@ function onlineConnectingHTML() {
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
     <p class="door-ar" lang="ar" dir="rtl">لحظة</p>
     <h2 id="menu-title">Opening the table…</h2>
-    <p class="door-lede">Connecting to the Dar Rami table server.</p>
+    <p class="door-lede">Connecting to the Tunisian Rami table server.</p>
     <div class="online-spinner" aria-hidden="true"></div>
     <p class="door-note">Private table · link-based · no account needed</p>`;
 }
@@ -4411,6 +4470,7 @@ function handleOnlineMessage(msg) {
     return;
   }
   if (msg.type === 'kick_vote_update') {
+    online.busy = false;
     const t = msg.targetSeat;
     if (typeof t === 'number' && t >= 0 && t < 4) {
       kickVotes[t] = Array.isArray(msg.voters) ? msg.voters : new Array(msg.votes || 0).fill(-1);
@@ -4975,6 +5035,7 @@ function render() {
   else if (isOnlineScreen()) html = menuShell(onlinePanelHTML());
   else html = menuHTML();
   stage.innerHTML = html;
+  document.body.classList.toggle('menu-active', !G);
   restoreChatInput(chatFocus);
   if (G) {
     G.landPile = false;
@@ -5002,6 +5063,22 @@ document.addEventListener('click', (e) => {
   sound.unlock();
   music.userGesture();
   const a = el.dataset.action;
+  if (a === 'pick-mode' && !G) {
+    SETTINGS.ser9a = el.dataset.mode === 'ser9a';
+    saveSettings();
+    sound.click();
+    focusAfterRenderSelector = `[data-action="pick-mode"][data-mode="${el.dataset.mode}"]`;
+    render();
+    return;
+  }
+  if (G && a.startsWith('turn-')) {
+    const cards = G.hands[0].filter(c => selected.has(c.id));
+    if (a === 'turn-stock') return G.ser9a ? ser9aDeckSteal() : humanDraw();
+    if (a === 'turn-pile') return takeLatestCard();
+    if (a === 'turn-lay' && humanTurnReady() && cards.length >= 3) return stageCards(cards);
+    if (a === 'turn-throw' && humanTurnReady() && cards.length === 1) return humanThrow(cards[0]);
+    return;
+  }
   if (a === 'fullscreen') {
     sound.click();
     toggleFullscreen();
@@ -5343,6 +5420,17 @@ document.addEventListener('submit', (e) => {
 // ---------- Keyboard: Esc toggles pause, Tab stays inside the pause dialog ----------
 
 window.addEventListener('keydown', (e) => {
+  const cardEl = e.target?.closest?.('.handcard[data-id]');
+  if (cardEl && (e.key === 'Enter' || e.key === ' ') && G && !paused) {
+    e.preventDefault();
+    const card = G.hands[0].find(c => c.id === Number(cardEl.dataset.id));
+    if (card) {
+      toggleSelect(card);
+      focusAfterRenderSelector = `.handcard[data-id="${card.id}"]`;
+      render();
+    }
+    return;
+  }
   if (e.target && e.target.closest && e.target.closest('.chat')) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -5504,8 +5592,8 @@ syncFullscreenButtons();
 window.addEventListener('resize', relayout);
 if (window.ResizeObserver) new ResizeObserver(() => relayout()).observe(hero);
 
-// Small debug handle for local checks in the browser console.
-window.__rami = {
+// The development server injects this flag. Production builds omit the tools.
+if (window.RAMI_DEVTOOLS === true) window.__rami = {
   get G() {
     return G;
   },
@@ -5550,4 +5638,49 @@ window.__rami = {
   onlineConnect,
   sendAction,
   leaveOnline,
+  get settings() { return { ...SETTINGS }; },
+  get defaults() { return { ...DEFAULT_SETTINGS }; },
+  get targets() { return [...TARGETS]; },
+  setSettings(values) {
+    if (onlineMode()) return false;
+    if ('thinkSeconds' in values) SETTINGS.thinkSeconds = clampInt(values.thinkSeconds, 10, 120, 45);
+    if ('man3a' in values) SETTINGS.man3a = clampInt(values.man3a, 30, 150, 71);
+    if (typeof values.ser9a === 'boolean') SETTINGS.ser9a = values.ser9a;
+    if (typeof values.frichEveryRound === 'boolean') SETTINGS.frichEveryRound = values.frichEveryRound;
+    saveSettings();
+    render();
+    return true;
+  },
+  devAction(action, value) {
+    // Online games are controlled by the server. Never mutate their state here.
+    if (onlineMode()) return false;
+    if (action === 'restart') {
+      if (!TARGETS.includes(Number(value))) return false;
+      startMatch(Number(value));
+    } else if (action === 'defaults') {
+      Object.assign(SETTINGS, DEFAULT_SETTINGS);
+      saveSettings();
+      render();
+    } else if (!G) return false;
+    else if (action === 'pause') paused ? resumeGame() : pauseGame();
+    else if (action === 'deal' && G.phase === 'dealing') finishDeal();
+    else if (action === 'auto' && !paused) autoPlay();
+    else if (action === 'next' && G.showResult && !paused) nextRound();
+    else if (action === 'clock') {
+      const seconds = clampInt(value, 1, 600, 45);
+      armTimer(seconds);
+      if (paused) pauseRemainMs = seconds * 1000;
+      paintClock(clockLeft());
+    } else if (action === 'need' && G.phase === 'play') {
+      G.need = clampInt(value, 1, 500, 71);
+      takeCacheState = null;
+      render();
+    } else if (action === 'score' && Array.isArray(G.scores)) {
+      const seat = Number(value.seat);
+      if (!Number.isInteger(seat) || seat < 0 || seat > 3) return false;
+      G.scores[seat] = clampInt(value.score, 0, 99999, 0);
+      render();
+    } else return false;
+    return true;
+  },
 };

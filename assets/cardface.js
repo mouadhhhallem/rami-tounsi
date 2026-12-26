@@ -78,18 +78,43 @@ function pipsFor(rank) {
 }
 
 export function isFaceArt(card) {
-  return !!card.j || card.r >= 11;
+  return !card.j && card.r >= 11;
 }
 
 // SVG source of a number card face (A, 2..10).
 export function cardFaceSvg(card) {
+  if (card.j) {
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="120" height="206" viewBox="0 0 120 206">
+      <rect x="1" y="1" width="118" height="204" rx="9" fill="#fffdf8" stroke="#d6cdb9" stroke-width="1.6"/>
+      <g fill="#174b40" font-family="Georgia,serif" font-weight="bold">
+        <text x="10" y="25" font-size="18">J</text>
+        <g transform="rotate(180 60 103)"><text x="10" y="25" font-size="18">J</text></g>
+      </g>
+      <path d="M60 44 71 79 99 103 71 127 60 162 49 127 21 103 49 79Z" fill="#b68b46" stroke="#785323" stroke-width="1.5"/>
+      <path d="M60 66 69 93 86 103 69 113 60 140 51 113 34 103 51 93Z" fill="#174b40"/>
+      <path d="M60 88 65 98 75 103 65 108 60 118 55 108 45 103 55 98Z" fill="#fff1c6"/>
+      <text x="60" y="181" text-anchor="middle" font-family="Georgia,serif" font-size="10" letter-spacing="2" fill="#174b40">JOKER</text>
+    </svg>`;
+  }
   const rank = RANKS[card.r];
   const ink = RED[card.s] ? RED_INK : BLACK_INK;
   const label = rank === '10' ? 9.5 : 10.5;
   const corner =
     `<text x="${rank === '10' ? 8.5 : 11}" y="26" font-family="Georgia,'Times New Roman',serif" font-weight="700" font-size="20" fill="${ink}">${rank}</text>` +
-    `<use href="#p" x="9.5" y="31" width="16" height="16"/>`;
-  const pips = pipsFor(card.r)
+    (card.r === 1 ? '' : `<use href="#p" x="9.5" y="31" width="16" height="16"/>`);
+  let layout = pipsFor(card.r);
+  // The two corner suit marks count toward the printed total.
+  if (card.r >= 2) {
+    if (card.r === 2) layout = [];
+    else if (card.r === 3) layout = [{ x: 60, y: 103, s: 23 }];
+    else if (card.r === 4) layout = [{ x: 60, y: 62, s: 23 }, { x: 60, y: 144, s: 23, flip: true }];
+    else if (card.r === 5) layout = [55, 103, 151].map(y => ({ x: 60, y, s: 21, flip: y > 106 }));
+    else {
+      const opposite = layout.findIndex(p => p.x === 120 - layout[0].x && p.y === 206 - layout[0].y);
+      layout = layout.filter((_, i) => i !== 0 && i !== opposite);
+    }
+  }
+  const pips = layout
     .map((p) => {
       const x = (p.x - p.s / 2).toFixed(1);
       const y = (p.y - p.s / 2).toFixed(1);

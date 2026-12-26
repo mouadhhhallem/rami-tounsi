@@ -1566,11 +1566,85 @@ fn apply_action(
             Ok(commit)
         }
         "vote_kick" | "vote-kick" => {
-            // Vote-to-kick is only for offline games against the house bots.
-            Err(err(
-                "kick_bots_only",
-                "Vote-to-kick is only in games against bots, not online.",
-            ))
+            if g.phase != "play" || g.over || g.joker_plan.is_some() {
+                return Err(err("not_playing", "Voting is available during play."));
+            }
+            let local = msg.get("target").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            if local == 0 || local >= 4 {
+                return Err(err("bad_seat", "Choose another player."));
+            }
+            let target = (seat + local) % 4;
+            if g.kicked[target] || room.seats[target].is_none() {
+                return Err(err("bad_seat", "That player is unavailable."));
+            }
+            if g.kicked.iter().filter(|k| !**k).count() <= 2 {
+                return Err(err("last_opponent", "Keep at least two players at the table."));
+            }
+            if room.kick_votes[target].contains(&seat) {
+                return Err(err("already_voted", "You have already voted."));
+            }
+            room.kick_votes[target].push(seat);
+            let was_cheating = is_player_cheating(&g, target);
+            // House players can corroborate a detected steal.
+            if was_cheating {
+                for bot in 0..4 {
+                    if bot != target && !g.kicked[bot] && room.is_bot_seat(bot)
+                        && !room.kick_votes[target].contains(&bot) {
+                        room.kick_votes[target].push(bot);
+                    }
+                }
+            }
+            let voters = room.kick_votes[target].clone();
+            if voters.len() < 2 {
+                let mut outbox = Vec::new();
+                for viewer in 0..4 {
+                    if let Some(p) = &room.seats[viewer] {
+                        if !p.is_bot && p.connected {
+                            if let Some(tx) = &p.tx {
+                                outbox.push((tx.clone(), json!({
+                                    "type": "kick_vote_update",
+                                    "targetSeat": local_seat(viewer, target),
+                                    "voters": voters.iter().map(|v| local_seat(viewer, *v)).collect::<Vec<_>>(),
+                                    "votes": voters.len(), "needed": 2
+                                }).to_string()));
+                            }
+                        }
+                    }
+                }
+                return Ok(Commit { outbox, epoch: room.epoch, sched: None });
+            }
+            let mut next = g.clone();
+            next.kicked[target] = true;
+            if next.turn == target {
+                next = pass_turn(&next)?;
+            }
+            keep_or_arm(room, &g, &mut next, false);
+            room.game = Some(next);
+            room.pending_asks.retain(|a| a.from != target && a.to != target);
+            if room.show.as_ref().is_some_and(|s| s.from == target || s.to == target) {
+                room.show = None;
+            }
+            room.last_event = Some(json!({
+                "kind": "player_kicked", "targetSeat": target,
+                "name": seat_label(room, target), "wasCheating": was_cheating
+            }));
+            let mut commit = commit_state(room, true);
+            for viewer in 0..4 {
+                if let Some(p) = &room.seats[viewer] {
+                    if !p.is_bot && p.connected {
+                        if let Some(tx) = &p.tx {
+                            commit.outbox.push((tx.clone(), json!({
+                                "type": "player_kicked", "targetSeat": local_seat(viewer, target),
+                                "name": seat_label(room, target), "wasCheating": was_cheating,
+                                "voters": voters.iter().map(|v| local_seat(viewer, *v)).collect::<Vec<_>>(),
+                                "remainingSeats": (0..4).filter(|s| *s != target && !g.kicked[*s])
+                                    .map(|s| local_seat(viewer, s)).collect::<Vec<_>>()
+                            }).to_string()));
+                        }
+                    }
+                }
+            }
+            Ok(commit)
         }
         "ser9a-throw" => {
             let card_id = msg

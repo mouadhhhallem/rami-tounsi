@@ -1,4 +1,4 @@
-// Dar Rami — landing page: room-code join, sticky header state,
+// Tunisian Rami — landing page: room-code join, sticky header state,
 // "Can you open?" Man3a practice hand (powered directly by the game engine),
 // and GPU-friendly scroll reveals.
 import {

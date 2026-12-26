@@ -12,7 +12,7 @@ FROM debian:bookworm-slim AS runtime
 RUN useradd --create-home --shell /usr/sbin/nologin rami
 WORKDIR /app
 COPY --from=build /build/server/target/release/dar-rami-server /usr/local/bin/dar-rami-server
-COPY index.html site.css site.js ./
+COPY index.html site.css site-modern.css site.js ./
 COPY assets ./assets
 COPY engine ./engine
 COPY app ./app

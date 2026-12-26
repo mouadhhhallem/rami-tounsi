@@ -338,7 +338,7 @@ pub fn chat_history(room: &Room, viewer: Option<usize>) -> Vec<Value> {
 fn rotate_event(event: &Value, viewer: usize) -> Value {
     let mut ev = event.clone();
     if let Some(obj) = ev.as_object_mut() {
-        for key in ["seat", "owner", "winner", "from", "to"] {
+        for key in ["seat", "owner", "winner", "from", "to", "targetSeat"] {
             if let Some(n) = obj.get(key).and_then(|v| v.as_u64()) {
                 obj.insert(key.to_string(), json!(local_seat(viewer, n as usize)));
             }
@@ -673,7 +673,7 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
             if actor == viewer {
                 if e.get("reshuffled").and_then(|v| v.as_bool()).unwrap_or(false) {
                     format!(
-                        "El carta was empty: shuffled the thrown pile into a new deck and drew {card}. Lay melds on the Tapis, or throw a card."
+                        "The deck was empty: shuffled the thrown pile into a new deck and drew {card}. Lay melds on the Tapis, or throw a card."
                     )
                 } else {
                     format!(
@@ -681,7 +681,7 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
                     )
                 }
             } else {
-                format!("{who} drew from el carta.")
+                format!("{who} drew from the deck.")
             }
         }
         "take" => {
@@ -776,9 +776,9 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
             if actor == viewer {
                 let card = card_of(e);
                 let n = g.hands.get(actor).map(|h| h.len()).unwrap_or(0);
-                format!("You stole {card} from el carta. Your hand: {n} cards. You may throw any time now.")
+                format!("You stole {card} from the deck. Your hand: {n} cards. You may throw any time now.")
             } else {
-                format!("{who} stole a card from el carta.")
+                format!("{who} stole a card from the deck.")
             }
         }
         "ser9a-pile" => {

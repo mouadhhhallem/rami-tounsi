@@ -732,10 +732,10 @@ function checkPrivacy(msg, humanCount) {
   const offTurn = await clients[S2].waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', 3000, 'no out-of-turn throw');
   assert.equal(offTurn.code, 'not_your_turn');
 
-  // Vote-to-kick is for bot games only: online refuses it.
-  clients[0].action('vote_kick', { targetSeat: 1 });
-  const kickErr = await clients[0].waitFor((m) => m.type === 'error' && m.code === 'kick_bots_only', 3000, 'online kick off');
-  assert.equal(kickErr.code, 'kick_bots_only');
+  // A player cannot vote to kick themselves.
+  clients[0].action('vote_kick', { target: 0 });
+  const kickErr = await clients[0].waitFor((m) => m.type === 'error' && m.code === 'bad_seat', 3000, 'self kick blocked');
+  assert.equal(kickErr.code, 'bad_seat');
 
   // On your turn one steal counts as the draw; a second steal is refused, then throw.
   const T = (J + 1) % 4;
@@ -943,8 +943,17 @@ function checkPrivacy(msg, humanCount) {
   }
   assert.equal(specMsgs.some((m) => (m.chat || []).some((c) => c.private)), false, 'spectator history hides whispers');
 
+  // Two distinct voters eject a player and all seated clients receive the verdict.
+  const target = 3;
+  clients[0].action('vote_kick', { target: loc(0, target) });
+  await clients[0].waitFor((m) => m.type === 'kick_vote_update' || m.type === 'player_kicked', 3000, 'first kick vote');
+  clients[1].action('vote_kick', { target: loc(1, target) });
+  const verdicts = await Promise.all(clients.map((c) =>
+    c.waitFor((m) => m.type === 'player_kicked', 3000, 'kick verdict')));
+  assert.ok(verdicts.every((v) => typeof v.wasCheating === 'boolean'));
+
   for (const c of [...clients, spec]) c.close();
-  console.log('PASS: 4-human online Ser9a steal limits, no out-of-turn throw, kick off, give, show-in-air, Deuxième');
+  console.log('PASS: 4-human online Ser9a rules, private give, two-vote kick, Deuxième');
   await sleep(250);
 }
 console.log('ALL ONLINE WS TESTS PASSED');

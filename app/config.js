@@ -1,4 +1,4 @@
-// Dar Rami — runtime configuration (edit this one file after deploying).
+// Tunisian Rami — runtime configuration (edit this one file after deploying).
 //
 // wsUrl: WebSocket endpoint of the Rust table server (`npm run server`).
 //   - Local pages (localhost / 127.0.0.1) always use the server on the same

@@ -1,4 +1,4 @@
-# Dar Rami — Tunisian Rami
+# Tunisian Rami
 
 Tunisian Rami at a Sidi Bou Said table on a Ramadan night: a redesigned landing
 page and a full-viewport game table, the confirmed rules with a pure JS engine,
@@ -54,7 +54,7 @@ the viewport. Rules: Man3a 71 by default then value+1 (resets each round), draw 
 15 before laying, throwing or closing Farcha, one Joker per meld, melds extended
 only in their canonical place (5-6-Joker takes 4, 7 or 8; nothing after a high
 Ace), taking the latest thrown card only when it opens Man3a or closes Farcha,
-Deuxième locks with a table badge, el carta reshuffle from the pile, per-player
+Deuxième locks with a table badge, the deck reshuffle from the pile, per-player
 visible melds that any opened player can add to, centre placement +50 repeatable
 only when the cards fit a meld (closing throws are never penalised), Farcha from
 a 15-card hand with partial lay-down, leftover Joker gifts (+100 to one opponent
@@ -65,7 +65,7 @@ of each player, including Khalti Zohra's melds beside the chat dock.
 Settings (main menu or pause): thinking time 10–120 s (default 45), opening
 Man3a 30–150 (default 71), Frich vote every round on/off (default on; off starts
 play straight away), and Ser9a stealing mode. Ser9a is optional: hand cap 18
-normal / 19 El Jarey; on your turn you may steal from el carta, the thrown pile
+normal / 19 El Jarey; on your turn you may steal from the deck, the thrown pile
 or a neighbour instead of drawing (once; it counts as the draw, so you can lay,
 throw or close Farcha right away); out of turn you get one steal per round; you
 throw only on your own turn — no free-for-all take/throw. Private Direct chat is
@@ -113,7 +113,7 @@ the deployed Render server.
    (2 humans + 2 bots, 3 humans + 1 bot, or 4 humans). A fifth visitor or a late
    joiner watches as a spectator with every hand hidden.
 4. The server is authoritative: it rotates each viewer's table so their seat
-   is bottom, hides other hands and el carta, runs turn/frich/Joker timers,
+   is bottom, hides other hands and the deck, runs turn/frich/Joker timers,
    plays bot turns, validates every action, and replays sounds/animations via
    per-viewer events. In Ser9a rooms, private Direct chat is neighbour-only,
    card questions create one private ask, cards can be shown in the air and

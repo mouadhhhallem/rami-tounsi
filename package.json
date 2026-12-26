@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Dar Rami - Tunisian Rami: rulebook, tested engine, local play and accountless online rooms on a Rust WebSocket server",
   "scripts": {
-    "test": "node --test engine/rami-engine.test.js",
+    "test": "node --test engine/rami-engine.test.js app/turn-controls.test.js assets/cardface.test.js server/dev-server.test.mjs",
     "start": "node server/dev-server.mjs",
     "server": "cargo run --release --manifest-path server/Cargo.toml",
     "build:server": "cargo build --release --manifest-path server/Cargo.toml",

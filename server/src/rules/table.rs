@@ -209,8 +209,8 @@ pub struct AutoOut {
 
 // ---------- Small pure helpers ----------
 
-// Cards that can still be drawn: el carta, or the thrown pile reshuffled as a
-// new el carta when empty. Reshuffling the pile clears its Deuxième lock.
+// Cards that can still be drawn: the deck, or the thrown pile reshuffled as a
+// new deck when empty. Reshuffling the pile clears its Deuxième lock.
 fn pick_draw_card(s: &mut GameState, rng: &mut impl Rng) -> Option<Card> {
     if !s.stock.is_empty() {
         return s.stock.pop();
@@ -545,7 +545,7 @@ pub fn draw(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<DrawO
         return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
     }
     if state.drawn {
-        return Err(fail("already_drawn", "You already drew from el carta. Throw one card or lay melds."));
+        return Err(fail("already_drawn", "You already drew from the deck. Throw one card or lay melds."));
     }
     if state.ser9a && state.hands[seat].len() >= ser9a_hand_max(state, seat) {
         return Err(fail("hand_full", &format!("Your hand is full ({} cards). Lay melds or throw.", ser9a_hand_max(state, seat))));
@@ -553,7 +553,7 @@ pub fn draw(state: &GameState, seat: usize, rng: &mut impl Rng) -> EResult<DrawO
     let mut s = state.clone();
     let reshuffled = s.stock.is_empty() && !s.pile.is_empty();
     let card = pick_draw_card(&mut s, rng)
-        .ok_or_else(|| fail("stock_empty", "El carta is empty. Throw a card."))?;
+        .ok_or_else(|| fail("stock_empty", "The deck is empty. Throw a card."))?;
     s.hands[seat].push(card.clone());
     s.drawn = true;
     // A drawn card can turn the hand into a closable Farcha hand (15 cards =
@@ -721,7 +721,7 @@ pub fn stage_meld(state: &GameState, seat: usize, card_ids: &[u32]) -> EResult<S
         return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
     }
     if must_draw(state) {
-        return Err(fail("must_draw", "Draw from el carta first: drag its top card into your hand."));
+        return Err(fail("must_draw", "Draw from the deck first: drag its top card into your hand."));
     }
 
     let mut s = state.clone();
@@ -801,7 +801,7 @@ pub fn add_to_meld(state: &GameState, seat: usize, meld_index: usize, card_ids: 
         return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
     }
     if must_draw(state) {
-        return Err(fail("must_draw", "Draw from el carta first."));
+        return Err(fail("must_draw", "Draw from the deck first."));
     }
     if !state.opened[seat] {
         return Err(fail("must_open", "Do Man3a first. Then you can add cards to any meld on the Tapis."));
@@ -895,7 +895,7 @@ pub fn throw_card(state: &GameState, seat: usize, card_id: u32) -> EResult<Throw
     }
     let own_turn = state.turn == seat;
     if own_turn && must_draw(state) {
-        return Err(fail("must_draw", "Draw from el carta first: drag its top card into your hand."));
+        return Err(fail("must_draw", "Draw from the deck first: drag its top card into your hand."));
     }
     let mut s = state.clone();
     let was_jarey = own_turn && s.jarey_first;
@@ -946,7 +946,7 @@ pub fn pass_turn(state: &GameState) -> EResult<GameState> {
 // ---------- Ser9a mode (stealing mode) ----------
 //
 // Ser9a turns the table into a stealing table with clear limits:
-//   - on your own turn you may steal el carta, the thrown pile or a neighbour
+//   - on your own turn you may steal the deck, the thrown pile or a neighbour
 //     card INSTEAD of your normal draw (once per turn, never before El Jarey
 //     throws first, never after Farcha melds are laid),
 //   - out of turn you may steal at most ONE card per round (`ser9a_out`),
@@ -1028,7 +1028,7 @@ pub fn ser9a_steal_deck(state: &GameState, seat: usize, rng: &mut impl Rng) -> E
     let mut s = state.clone();
     let reshuffled = s.stock.is_empty() && !s.pile.is_empty();
     let card = pick_draw_card(&mut s, rng)
-        .ok_or_else(|| fail("stock_empty", "El carta is empty."))?;
+        .ok_or_else(|| fail("stock_empty", "The deck is empty."))?;
     s.hands[seat].push(card.clone());
     s.ser9a_stole = Some(seat);
     s.ser9a_cheated[seat] = true;
@@ -1319,7 +1319,7 @@ pub fn bot_lay(state: &GameState, seat: usize) -> EResult<BotLayOut> {
         return Err(fail("jarey_throw_first", "El Jarey throws first."));
     }
     if must_draw(state) {
-        return Err(fail("must_draw", "Draw from el carta first."));
+        return Err(fail("must_draw", "Draw from the deck first."));
     }
     let mut s = state.clone();
     let mut opened = false;
@@ -1370,7 +1370,7 @@ pub fn bot_discard(state: &GameState, seat: usize) -> EResult<BotDiscardOut> {
         return Err(fail("not_your_turn", "It is not your turn."));
     }
     if must_draw(state) {
-        return Err(fail("must_draw", "Draw from el carta first."));
+        return Err(fail("must_draw", "Draw from the deck first."));
     }
     let mut s = state.clone();
     let mut card = worst_card(&s.hands[seat]);

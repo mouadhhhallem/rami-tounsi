@@ -52,8 +52,8 @@ function pass(state, extra = {}) {
 
 // ---------- Small pure helpers ----------
 
-// Cards that can still be drawn: el carta, or the thrown pile as a new el carta
-// when el carta is empty ([Q-3]). Reshuffling the pile clears its Deuxième lock.
+// Cards that can still be drawn: the deck, or the thrown pile as a new deck
+// when the deck is empty ([Q-3]). Reshuffling the pile clears its Deuxième lock.
 function pickDrawCard(s) {
   if (s.stock.length) return s.stock.pop();
   if (s.pile.length) {
@@ -86,7 +86,7 @@ function nextActiveSeat(kicked, from) {
 
 // A normal turn must draw before throwing / laying melds. El Jarey throws first
 // without drawing, and a laid Farcha is closed by throwing the last card.
-// When el carta and the pile are both empty there is nothing to draw. In Ser9a
+// When the deck and the pile are both empty there is nothing to draw. In Ser9a
 // a full hand (18 normal / 19 jarey) cannot draw, so it may play without the draw.
 function mustDraw(s) {
   if (s.ser9a && s.hands[s.turn] && s.hands[s.turn].length >= ser9aHandMax(s, s.turn)) return false;
@@ -144,7 +144,7 @@ function botAddCards(s, seat) {
   return added;
 }
 
-// Start of turn: a player must first take a card from el carta (hand becomes
+// Start of turn: a player must first take a card from the deck (hand becomes
 // 15) before he may lay anything or throw. Nothing is offered from a 14-card
 // hand: Farcha, Man3a and melds all happen on the 15-card hand.
 function beginTurn(s) {
@@ -335,14 +335,14 @@ export function draw(state, seat) {
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
   if (state.jareyFirst) return fail('jarey_throw_first', 'You are El Jarey: throw one card first (no draw).');
   if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
-  if (state.drawn) return fail('already_drawn', 'You already drew from el carta. Throw one card or lay melds.');
+  if (state.drawn) return fail('already_drawn', 'You already drew from the deck. Throw one card or lay melds.');
   if (state.ser9a && state.hands[seat].length >= ser9aHandMax(state, seat)) {
     return fail('hand_full', `Your hand is full (${ser9aHandMax(state, seat)} cards). Lay melds or throw.`);
   }
   const s = clone(state);
   const reshuffled = s.stock.length === 0 && s.pile.length > 0;
   const card = pickDrawCard(s);
-  if (!card) return fail('stock_empty', 'El carta is empty. Throw a card.');
+  if (!card) return fail('stock_empty', 'The deck is empty. Throw a card.');
   s.hands[seat].push(card);
   s.drawn = true;
   // A drawn card can turn the hand into a closable Farcha hand (15 cards =
@@ -391,7 +391,7 @@ export function evaluateTakeDiscard(state, seat) {
     : { ok: false, error: r.error };
 }
 
-// Take the latest thrown card from the pile instead of drawing from el carta.
+// Take the latest thrown card from the pile instead of drawing from the deck.
 // Allowed only for Man3a or Farcha; the hand grows to 15 cards and `drawn`
 // becomes true, so the player must lay melds and/or throw one card.
 export function takeDiscard(state, seat) {
@@ -522,7 +522,7 @@ export function stageMeld(state, seat, cardIds = []) {
 
   if (state.turn === seat && state.jareyFirst) return fail('jarey_throw_first', 'You are El Jarey: throw one card first.');
   if (state.turn === seat && state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
-  if (state.turn === seat && mustDraw(state)) return fail('must_draw', 'Draw from el carta first: drag its top card into your hand.');
+  if (state.turn === seat && mustDraw(state)) return fail('must_draw', 'Draw from the deck first: drag its top card into your hand.');
 
   const s = clone(state);
   const hand = s.hands[seat];
@@ -562,7 +562,7 @@ export function addToMeld(state, seat, meldIndex, cardIds = []) {
   if (state.kicked?.[seat]) return fail('kicked', 'You have been kicked from this round.');
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
   if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
-  if (mustDraw(state)) return fail('must_draw', 'Draw from el carta first.');
+  if (mustDraw(state)) return fail('must_draw', 'Draw from the deck first.');
   if (!state.opened[seat]) return fail('must_open', 'Do Man3a first. Then you can add cards to any meld on the Tapis.');
   const s = clone(state);
   const meld = s.melds[meldIndex];
@@ -630,7 +630,7 @@ export function throwCard(state, seat, cardId) {
     }
   }
   const ownTurn = state.turn === seat;
-  if (ownTurn && mustDraw(state)) return fail('must_draw', 'Draw from el carta first: drag its top card into your hand.');
+  if (ownTurn && mustDraw(state)) return fail('must_draw', 'Draw from the deck first: drag its top card into your hand.');
   const s = clone(state);
   const wasJarey = ownTurn && s.jareyFirst;
   s.hands[seat] = s.hands[seat].filter((c) => c.id !== cardId);
@@ -673,10 +673,10 @@ export function passTurn(state, seat) {
 // ---------- Ser9a mode (stealing mode, local play) ----------
 //
 // Ser9a turns the table into a stealing table with clear limits:
-//   - on your own turn you may steal el carta, the thrown pile or a neighbour
+//   - on your own turn you may steal the deck, the thrown pile or a neighbour
 //     card INSTEAD of your normal draw (once per turn, never before El Jarey
 //     throws first, never after Farcha melds are laid),
-//   - out of turn you may steal at most ONE card per round (el carta, the pile
+//   - out of turn you may steal at most ONE card per round (the deck, the pile
 //     or a neighbour); `ser9aOut[seat]` counts it,
 //   - a steal never lets you throw out of turn: throwing is only on your turn,
 //   - neighbours may hand cards to each other at any time (hand caps apply).
@@ -735,7 +735,7 @@ function applySer9aTurnSteal(s, seat) {
   s.farchaOption = f ? { seat, ...f, viaTake: false, afterDraw: true } : null;
 }
 
-// Steal the top card of el carta at any time (up to 18 normal / 19 jarey).
+// Steal the top card of the deck at any time (up to 18 normal / 19 jarey).
 export function ser9aStealDeck(state, seat) {
   if (!state.ser9a) return fail('not_ser9a', 'Stealing is only allowed in Ser9a mode.');
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
@@ -747,7 +747,7 @@ export function ser9aStealDeck(state, seat) {
   const s = clone(state);
   const reshuffled = s.stock.length === 0 && s.pile.length > 0;
   const card = pickDrawCard(s);
-  if (!card) return fail('stock_empty', 'El carta is empty.');
+  if (!card) return fail('stock_empty', 'The deck is empty.');
   s.hands[seat].push(card);
   s.ser9aStole = seat;
   markCheated(s, seat);
@@ -913,7 +913,7 @@ export function botLay(state, seat) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
   if (state.jareyFirst) return fail('jarey_throw_first', 'El Jarey throws first.');
-  if (mustDraw(state)) return fail('must_draw', 'Draw from el carta first.');
+  if (mustDraw(state)) return fail('must_draw', 'Draw from the deck first.');
   const s = clone(state);
   let opened = false;
   let laid = false;
@@ -949,7 +949,7 @@ export function botLay(state, seat) {
 export function botDiscard(state, seat) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
-  if (mustDraw(state)) return fail('must_draw', 'Draw from el carta first.');
+  if (mustDraw(state)) return fail('must_draw', 'Draw from the deck first.');
   const s = clone(state);
   let card = worstCard(s.hands[seat]);
   if (!card) {
@@ -972,7 +972,7 @@ export function botDiscard(state, seat) {
   return pass(s, { cardId: card.id, card });
 }
 
-// Timer ran out for a seat: draw from el carta if needed, then throw a random
+// Timer ran out for a seat: draw from the deck if needed, then throw a random
 // normal card. Deliberately no strategy: a timeout must never help the player.
 export function autoPlay(state, seat, { rng = Math.random } = {}) {
   if (state.phase !== 'play' || state.over) return fail('not_playing', 'The round is not in play.');
