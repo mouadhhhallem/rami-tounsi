@@ -1143,6 +1143,14 @@ test('centerPenalty: +50 immediately, repeatable, keeps turn and drawn state', (
   assert.equal(t.state.turn, 1);
 });
 
+test('center placement cannot bypass the draw or the closing throw', () => {
+  const s = fakeState([man3aHand()], { drawn: false, stock: [tcard(2, 13)] });
+  assert.equal(centerPenalty(s, 0).error.code, 'must_draw');
+  assert.equal(centerPenalty({ ...s, jareyFirst: true }, 0).error.code, 'jarey_throw_first');
+  assert.equal(centerPenalty({ ...s, drawn: true, farchaLaid: true }, 0).error.code, 'farcha_close');
+  assert.equal(s.scores[0], 0);
+});
+
 test('adapter: Farcha can lay melds partially, keeps the closing card and needs no Man3a score', () => {
   const s0 = fakeState([farchaHand(), [], [], [tcard(2, 2), tcard(2, 4)]], {
     turn: 3,

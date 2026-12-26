@@ -852,6 +852,15 @@ pub fn center_penalty(state: &GameState, seat: usize) -> EResult<CenterPenaltyOu
     if state.joker_plan.is_some() {
         return Err(fail("not_playing", "The round is not in play."));
     }
+    if state.jarey_first {
+        return Err(fail("jarey_throw_first", "You are El Jarey: throw one card first."));
+    }
+    if state.farcha_laid {
+        return Err(fail("farcha_close", "Throw your closing card to finish the Farcha."));
+    }
+    if must_draw(state) {
+        return Err(fail("must_draw", "Draw from the deck first."));
+    }
     let mut s = state.clone();
     s.scores[seat] += CENTER_PLACEMENT_PENALTY;
     let score = s.scores[seat];

@@ -649,6 +649,20 @@ fn center_penalty_is_repeatable_and_preserves_turn_and_drawn() {
 }
 
 #[test]
+fn center_placement_requires_a_draw_and_cannot_interrupt_farcha() {
+    let mut s = base_state();
+    s.drawn = false;
+    s.stock.push(c(2, 13));
+    assert_eq!(center_penalty(&s, 0).unwrap_err().code, "must_draw");
+    s.jarey_first = true;
+    assert_eq!(center_penalty(&s, 0).unwrap_err().code, "jarey_throw_first");
+    s.jarey_first = false;
+    s.drawn = true;
+    s.farcha_laid = true;
+    assert_eq!(center_penalty(&s, 0).unwrap_err().code, "farcha_close");
+}
+
+#[test]
 fn drawing_into_fifteen_cards_offers_farcha_and_a_single_card_completes_it() {
     let base = vec![
         c(0, 4), c(0, 5), c(0, 6), c(0, 7),

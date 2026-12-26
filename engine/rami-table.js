@@ -596,6 +596,9 @@ export function centerPenalty(state, seat) {
   if (state.kicked?.[seat]) return fail('kicked', 'You have been kicked from this round.');
   if (state.turn !== seat) return fail('not_your_turn', 'It is not your turn.');
   if (state.jokerPlan) return fail('not_playing', 'The round is not in play.');
+  if (state.jareyFirst) return fail('jarey_throw_first', 'You are El Jarey: throw one card first.');
+  if (state.farchaLaid) return fail('farcha_close', 'Throw your closing card to finish the Farcha.');
+  if (mustDraw(state)) return fail('must_draw', 'Draw from the deck first.');
   const s = clone(state);
   s.scores[seat] += CENTER_PLACEMENT_PENALTY;
   return pass(s, {

@@ -248,6 +248,11 @@ let pending = []; // ids of human cards staged on the Tapis
 let selected = new Set(); // ids of selected hand cards
 let seq = 0;
 let drag = null;
+let dragFrame = 0;
+let dragPoint = null;
+let deferredRender = false;
+let previewGame = null;
+let previewCache = new Map();
 let enterIds = new Set();
 let enterDelay = new Map();
 let enterFrom = new Map();
@@ -1309,7 +1314,20 @@ function nextRound() {
 // Live preview for the Man3a counter (staged + selected). Pure engine call.
 function previewInfo() {
   const ids = new Set([...pending, ...selected]);
-  return evaluateStage(G, 0, [...ids]);
+  return stagePreview([...ids]);
+}
+
+function stagePreview(ids) {
+  if (previewGame !== G) {
+    previewGame = G;
+    previewCache = new Map();
+  }
+  const key = `${G.need}|${G.opened[0] ? 1 : 0}|${[...ids].sort((a, b) => a - b).join(',')}`;
+  if (!previewCache.has(key)) {
+    if (previewCache.size >= 40) previewCache.clear();
+    previewCache.set(key, evaluateStage(G, 0, ids));
+  }
+  return previewCache.get(key);
 }
 
 function humanTurnReady() {
@@ -1460,6 +1478,21 @@ function toggleSelect(card) {
   }
 }
 
+// Keep the hand nodes alive while tapping several cards in succession.
+function refreshSelection() {
+  stage.querySelectorAll('.handcard[data-id]').forEach(el => {
+    const active = selected.has(Number(el.dataset.id));
+    el.classList.toggle('selected', active);
+    el.setAttribute('aria-pressed', String(active));
+  });
+  const counter = stage.querySelector('.counter');
+  if (counter) counter.outerHTML = counterHTML();
+  const actions = stage.querySelector('.selection-actions');
+  if (actions) actions.remove();
+  const hand = stage.querySelector('.zone.hand');
+  if (hand) hand.insertAdjacentHTML('beforebegin', selectionActionsHTML());
+}
+
 function afterStage(res) {
   if (res.action === 'farcha') {
     if (res.complete === false) {
@@ -1490,34 +1523,71 @@ function afterStage(res) {
 // (3-4 cards of one rank) can be staged. A random mixture is refused.
 function stageCards(cards, origin = null) {
   if (!humanTurnReady()) return;
-  const handIds = new Set(G.hands[0].map(c => c.id));
-  pending = pending.filter(id => handIds.has(id));
-  const add = cards.filter(c => handIds.has(c.id) && !pending.includes(c.id));
+  pending = pending.filter((id) => G.hands[0].some((c) => c.id === id));
+  const add = cards.filter((c) => G.hands[0].some((h) => h.id === c.id) && !pending.includes(c.id));
   if (!add.length) return;
-  for (const c of add) {
-    pendingFrom.set(c.id, origin && add.length === 1 ? origin : cardSource(c.id));
-    pending.push(c.id);
-  }
-  selected.clear();
-  sound.pick();
-  render();
-}
+  const origins = new Map();
+  const singleOrigin = origin && add.length === 1 ? origin : null;
+  for (const c of add) origins.set(c.id, singleOrigin || cardSource(c.id));
 
-// Staging is a private preview. The engine validates the turn, draw and meld
-// rules when the player actually lays the cards.
-function commitStagedMelds() {
-  if (!humanTurnReady() || !pending.length) return;
-  const res = stageMeld(G, 0, pending);
-  if (!res.ok) return actionError(res);
-  if (onlineMode()) {
-    sendAction('stage', { ids: [...pending] });
+  // Farcha: the engine decides whether the selection lays Farcha melds,
+  // falls through to a normal opening, or is refused. A single dragged card
+  // lays the whole remaining plan; whole melds can be laid partially.
+  if (G.farchaOption && G.farchaOption.seat === 0) {
+    const ids = [...pending, ...add.map((c) => c.id)];
+    if (onlineMode()) {
+      sendAction('stage', { ids });
+      return;
+    }
+    const res = stageMeld(G, 0, ids);
+    if (!res.ok) return actionError(res);
+    adopt(res.state);
+    pending = [];
+    selected.clear();
+    sound.pick();
+    afterStage(res);
     return;
   }
-  adopt(res.state);
-  pending = [];
-  selected.clear();
-  sound.pick();
-  afterStage(res);
+
+  const ids = [...pending, ...add.map((c) => c.id)];
+  const ev = evaluateStage(G, 0, ids);
+  if (!ev.meldValid) {
+    sound.error();
+    toast('Not a meld. Select a run (A-2-3 or 10-J-Q, same suit) or a set (3 or 4 of one rank).');
+    selected.clear();
+    G.msg = 'Not a meld. Select a run (A-2-3 or 10-J-Q, same suit) or a set (3 or 4 of one rank).';
+    render();
+    return;
+  }
+
+  const res = stageMeld(G, 0, ids);
+  if (res.ok) {
+    if (onlineMode()) {
+      sendAction('stage', { ids });
+      return;
+    }
+    adopt(res.state);
+    pending = [];
+    selected.clear();
+    sound.pick();
+    afterStage(res);
+    return;
+  }
+  // Valid melds can wait on the Tapis while the opening is still short of the
+  // Man3a value or still missing a pure run.
+  if (res.error.code === 'below_man3a' || res.error.code === 'not_a_meld') {
+    pending = ids;
+    pendingFrom = origins;
+    selected.clear();
+    sound.pick();
+    const toGo = Math.max(0, G.need - ev.meldValue);
+    G.msg = toGo > 0
+      ? `Staged ${describeGroups(ev.groups)} (${ev.meldValue} pts). Need ${toGo} more to open (Man3a ${G.need}, needs a pure run).`
+      : `Staged ${describeGroups(ev.groups)} (${ev.meldValue} pts). Add a pure run to open (Man3a ${G.need}).`;
+    render();
+    return;
+  }
+  actionError(res);
 }
 
 // Drop on a table meld intent: the adapter validates every card with scoreMeld.
@@ -2418,13 +2488,29 @@ function centerPenaltyAction() {
   render();
 }
 
+function stopDragFrame() {
+  if (dragFrame) cancelAnimationFrame(dragFrame);
+  dragFrame = 0;
+  dragPoint = null;
+}
+
+function flushDeferredRender() {
+  if (!deferredRender) return;
+  deferredRender = false;
+  queueMicrotask(() => { if (!drag) render(); });
+}
+
 function cancelDrag() {
   if (!drag) return;
-  if (drag.hot) drag.hot.classList.remove('drop-hot');
-  drag.el.classList.remove('dragging-card');
+  const d = drag;
   drag = null;
+  stopDragFrame();
+  try { if (hero.hasPointerCapture(d.pointerId)) hero.releasePointerCapture(d.pointerId); } catch {}
+  if (d.hot) d.hot.classList.remove('drop-hot');
+  d.el.classList.remove('dragging-card');
   root.classList.remove('dragging-cards');
   ghostEl.innerHTML = '';
+  flushDeferredRender();
 }
 
 function setHot(el) {
@@ -2460,6 +2546,7 @@ function moveGhost(e) {
 
 function onPointerDown(e) {
   if (!e.isPrimary || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  if (drag) cancelDrag();
   sound.unlock();
   if (paused || !G || G.showResult || G.jokerPlan) return;
   if (onlineMode() && online.spectator) return;
@@ -2518,6 +2605,8 @@ function onPointerDown(e) {
   const gh = gw * CARD_R;
   drag = {
     pointerId: e.pointerId,
+    turn: G.turn,
+    round: G.round,
     kind,
     card,
     cards,
@@ -2541,15 +2630,17 @@ function onPointerDown(e) {
     power: 1,
   };
   try { hero.setPointerCapture(e.pointerId); } catch {}
-  el.classList.add('dragging-card');
-  root.classList.add('dragging-cards');
-  buildGhost();
-  moveGhost(e);
 }
 
 window.addEventListener('pointermove', (e) => {
   if (!drag || e.pointerId !== drag.pointerId) return;
-  if (!drag.moved && Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) > 5) drag.moved = true;
+  if (!drag.moved) {
+    if (Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY) <= (e.pointerType === 'touch' ? 8 : 5)) return;
+    drag.moved = true;
+    drag.el.classList.add('dragging-card');
+    root.classList.add('dragging-cards');
+    buildGhost();
+  }
   const now = performance.now();
   const dt = Math.max(1, now - drag.lastT);
   const ivx = (e.clientX - drag.lastX) / dt;
@@ -2560,15 +2651,26 @@ window.addEventListener('pointermove', (e) => {
   drag.lastX = e.clientX;
   drag.lastY = e.clientY;
   drag.lastT = now;
-  moveGhost(e);
-  if (drag.moved && drag.kind === 'hand') tryReorder(e);
-  setHot(zoneAt(e.clientX, e.clientY));
+  dragPoint = { clientX: e.clientX, clientY: e.clientY };
+  if (!dragFrame) dragFrame = requestAnimationFrame(() => {
+    dragFrame = 0;
+    if (!drag || !dragPoint) return;
+    const p = dragPoint;
+    const zone = zoneAt(p.clientX, p.clientY);
+    moveGhost(p);
+    if (drag.moved && drag.kind === 'hand') tryReorder(p);
+    setHot(zone);
+  });
 });
 
 window.addEventListener('pointerup', (e) => {
   if (!drag || e.pointerId !== drag.pointerId) return;
   const d = drag;
+  if (d.moved && d.kind === 'hand') tryReorder(e);
+  stopDragFrame();
   drag = null;
+  try { if (hero.hasPointerCapture(d.pointerId)) hero.releasePointerCapture(d.pointerId); } catch {}
+  flushDeferredRender();
   root.classList.remove('dragging-cards');
   if (d.hot) d.hot.classList.remove('drop-hot');
   d.el.classList.remove('dragging-card');
@@ -2606,8 +2708,10 @@ window.addEventListener('pointerup', (e) => {
   }
 
   if (!d.moved) {
-    if (d.kind === 'hand') toggleSelect(d.card);
-    render();
+    if (d.kind === 'hand') {
+      toggleSelect(d.card);
+      refreshSelection();
+    } else render();
     return;
   }
 
@@ -2654,9 +2758,9 @@ window.addEventListener('pointerup', (e) => {
     // there is nothing to place. This is what wrongly added +50 on the final
     // card of a round.
     const canPlaceInCentre = !G.farchaLaid && G.hands[0].length > d.cards.length;
-    if (humanTurnReady() && canPlaceInCentre && centerDrop && zname !== 'pile' &&
-        (multi || (!G.drawn && !G.jareyFirst && !G.farchaLaid))) {
-      stageCards(d.cards, f);
+    if (humanTurnReady() && canPlaceInCentre && centerDrop && centerPlacementAttempt(d.cards)) {
+      selected.clear();
+      centerPenaltyAction();
       return;
     }
     if (centerDrop && !multi) {
@@ -2665,6 +2769,7 @@ window.addEventListener('pointerup', (e) => {
     }
     if (centerDrop || (zname === 'pile' && multi)) {
       selected.clear();
+      if (multi) toast('Throw one card, or lay a valid meld on your meld area.');
       render();
       return;
     }
@@ -2706,12 +2811,13 @@ window.addEventListener('pointerup', (e) => {
 
 window.addEventListener('pointercancel', (e) => {
   if (!drag || e.pointerId !== drag.pointerId) return;
-  if (drag.hot) drag.hot.classList.remove('drop-hot');
-  drag.el.classList.remove('dragging-card');
-  ghostEl.innerHTML = '';
-  drag = null;
-  root.classList.remove('dragging-cards');
+  cancelDrag();
 });
+hero.addEventListener('lostpointercapture', (e) => {
+  if (drag && drag.pointerId === e.pointerId) cancelDrag();
+});
+window.addEventListener('blur', cancelDrag);
+document.addEventListener('visibilitychange', () => { if (document.hidden) cancelDrag(); });
 
 // ---------- Bots ----------
 // Bot decisions (Farcha, opening, extra melds, adding cards, discard) live in
@@ -2918,7 +3024,7 @@ function feltMeldsHTML() {
 // Staged cards, grouped into the melds the engine sees.
 function pendingGroups() {
   if (!pending.length) return [];
-  const ev = evaluateStage(G, 0, pending);
+  const ev = stagePreview(pending);
   const groups = ev.groups && ev.groups.length ? ev.groups : [];
   const shown = new Set(groups.flat().map((c) => c.id));
   const rest = G.hands[0].filter((c) => pending.includes(c.id) && !shown.has(c.id));
@@ -3240,17 +3346,16 @@ function ser9aBadgeHTML(myMax) {
 // Visible controls provide an alternative to dragging the deck and pile.
 function selectionActionsHTML() {
   if (G.phase !== 'play' || G.over || G.showResult || G.jokerPlan || paused ||
-      !humanTurnReady() || (!selected.size && !pending.length)) return '';
+      !humanTurnReady()) return '';
   const cards = G.hands[0].filter(c => selected.has(c.id));
-  const needsDraw = pending.length && !G.jareyFirst && !G.drawn && !G.farchaLaid &&
-    !G.farchaOption && !(G.ser9a && G.hands[0].length >= ser9aMaxFor(0)) &&
+  const needsDraw = !G.jareyFirst && !G.drawn && !G.farchaLaid &&
+    !(G.ser9a && G.hands[0].length >= ser9aMaxFor(0)) &&
     (stockLeft() > 0 || G.pile.length > 0);
+  if (!needsDraw && !cards.length && !pending.length) return '';
   return `<div class="selection-actions" aria-label="Selected cards">
-    ${pending.length ? (needsDraw
-      ? '<button data-action="stage-draw">Draw card</button>'
-      : '<button data-action="stage-commit">Lay melds</button>')
-      + '<button data-action="stage-return">Return cards</button>' : ''}
-    ${cards.length ? '<button data-action="turn-lay">Stage selected</button>' : ''}
+    ${needsDraw ? `<button data-action="stage-draw">${G.ser9a ? 'Steal from deck' : 'Draw card'}</button>` : ''}
+    ${pending.length ? '<button data-action="stage-return">Return melds</button>' : ''}
+    ${cards.length >= 3 || (cards.length && G.farchaOption) ? '<button data-action="turn-lay">Lay selected</button>' : ''}
     ${cards.length === 1 ? '<button data-action="turn-throw">Throw</button>' : ''}
     ${cards.length ? '<button data-action="clear-selection">Clear</button>' : ''}
   </div>`;
@@ -4596,7 +4701,7 @@ function adoptOnlineState(msg) {
   }
 
   if (
-    ev &&
+    ev && actor === 0 &&
     (kind === 'draw' ||
       kind === 'take' ||
       kind === 'ser9a-deck' ||
@@ -4607,6 +4712,8 @@ function adoptOnlineState(msg) {
     selected.clear();
     if (drag) cancelDrag();
   }
+  if (drag && drag.kind !== 'stock' && drag.kind !== 'air' &&
+      drag.cards.some(c => !s.hands[0].some(h => h.id === c.id))) cancelDrag();
 
   let flyingFrom = null;
   let hidePileId = null;
@@ -4933,6 +5040,14 @@ function scrollChat() {
 }
 
 function render() {
+  // Replacing the hand DOM during a gesture interrupts pointer capture.
+  if (drag) {
+    if (G && G.phase === 'play' && !G.over && !paused && G.turn === drag.turn && G.round === drag.round) {
+      deferredRender = true;
+      return;
+    }
+    cancelDrag();
+  }
   if (airShow && (!G || !G.ser9a || G.over || G.phase !== 'play')) airShow = null;
   const prevHand = captureHandState();
   const prevPending = capturePendingState();
@@ -4978,11 +5093,10 @@ document.addEventListener('click', (e) => {
   const a = el.dataset.action;
   if (a === 'clear-selection') {
     selected.clear();
-    render();
+    refreshSelection();
     return;
   }
   if (G && a === 'stage-draw') return G.ser9a ? ser9aDeckSteal() : humanDraw();
-  if (G && a === 'stage-commit') return commitStagedMelds();
   if (G && a === 'stage-return') {
     pending = [];
     pendingFrom.clear();
@@ -5001,7 +5115,7 @@ document.addEventListener('click', (e) => {
     const cards = G.hands[0].filter(c => selected.has(c.id));
     if (a === 'turn-stock') return G.ser9a ? ser9aDeckSteal() : humanDraw();
     if (a === 'turn-pile') return takeLatestCard();
-    if (a === 'turn-lay' && humanTurnReady() && cards.length) return stageCards(cards);
+    if (a === 'turn-lay' && humanTurnReady() && (cards.length >= 3 || (cards.length && G.farchaOption))) return stageCards(cards);
     if (a === 'turn-throw' && humanTurnReady() && cards.length === 1) return humanThrow(cards[0]);
     return;
   }
@@ -5365,8 +5479,7 @@ window.addEventListener('keydown', (e) => {
     const card = G.hands[0].find(c => c.id === Number(cardEl.dataset.id));
     if (card) {
       toggleSelect(card);
-      focusAfterRenderSelector = `.handcard[data-id="${card.id}"]`;
-      render();
+      refreshSelection();
     }
     return;
   }
