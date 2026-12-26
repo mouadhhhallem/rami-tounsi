@@ -223,7 +223,7 @@ function layout() {
   DECK = { x: FW - 82, y: FH - 232 };
   PILE = { x: FW / 2, y: FH / 2 - 75 };
   const stageWidth = Math.min(1040, FW - 400);
-  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 426, w: stageWidth, h: 206 };
+  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 402, w: stageWidth, h: 182 };
   root.style.setProperty('--s', s);
   root.style.setProperty('--fw', FW + 'px');
   root.style.setProperty('--fh', FH + 'px');
@@ -245,6 +245,7 @@ function toFrame(clientX, clientY) {
 
 let G = null;
 let pending = []; // ids of human cards staged on the Tapis
+const meldSlotHints = new Map();
 let selected = new Set(); // ids of selected hand cards
 let seq = 0;
 let drag = null;
@@ -538,6 +539,7 @@ function beginDealUI(flashMsg = '') {
   Object.assign(G, uiDefaults(), { flash: flashMsg });
   armTimer(turnSeconds());
   pending = [];
+  meldSlotHints.clear();
   selected.clear();
   enterIds = new Set();
   enterDelay = new Map();
@@ -581,7 +583,7 @@ function runDeal() {
       G.shown[seat] = Math.min((G.shown[seat] || 0) + 1, G.hands[seat].length);
       flyDeal(seat, card, G.shown[seat] - 1);
       sound.deal(panFor(seat) * 0.6, 0.9);
-      render();
+      renderDealHands(seat);
       dealTimerId = later(step, DEAL_STEP);
     };
     step();
@@ -1521,7 +1523,13 @@ function afterStage(res) {
 
 // Drag-to-Tapis intent. Only complete runs (A-2-3, 10-J-Q) or sets
 // (3-4 cards of one rank) can be staged. A random mixture is refused.
-function stageCards(cards, origin = null) {
+function hintMeldSlot(groups, ids, slot) {
+  if (!Number.isInteger(slot) || slot < 0 || slot > 3) return;
+  const group = (groups || []).find(g => g.some(c => ids.has(c.id)));
+  if (group) for (const c of group) meldSlotHints.set(c.id, slot);
+}
+
+function stageCards(cards, origin = null, slot = null) {
   if (!humanTurnReady()) return;
   pending = pending.filter((id) => G.hands[0].some((c) => c.id === id));
   const add = cards.filter((c) => G.hands[0].some((h) => h.id === c.id) && !pending.includes(c.id));
@@ -1536,11 +1544,13 @@ function stageCards(cards, origin = null) {
   if (G.farchaOption && G.farchaOption.seat === 0) {
     const ids = [...pending, ...add.map((c) => c.id)];
     if (onlineMode()) {
+      hintMeldSlot(G.farchaOption.groups, new Set(add.map(c => c.id)), slot);
       sendAction('stage', { ids });
       return;
     }
     const res = stageMeld(G, 0, ids);
     if (!res.ok) return actionError(res);
+    hintMeldSlot(res.groups, new Set(add.map(c => c.id)), slot);
     adopt(res.state);
     pending = [];
     selected.clear();
@@ -1562,6 +1572,7 @@ function stageCards(cards, origin = null) {
 
   const res = stageMeld(G, 0, ids);
   if (res.ok) {
+    hintMeldSlot(res.groups, new Set(add.map(c => c.id)), slot);
     if (onlineMode()) {
       sendAction('stage', { ids });
       return;
@@ -1576,6 +1587,7 @@ function stageCards(cards, origin = null) {
   // Valid melds can wait on the Tapis while the opening is still short of the
   // Man3a value or still missing a pure run.
   if (res.error.code === 'below_man3a' || res.error.code === 'not_a_meld') {
+    hintMeldSlot(ev.groups, new Set(add.map(c => c.id)), slot);
     pending = ids;
     pendingFrom = origins;
     selected.clear();
@@ -2422,7 +2434,7 @@ function zoneAt(x, y) {
   let bestP = 99;
   for (const el of els) {
     const r = el.getBoundingClientRect();
-    const scroller = el.closest('.meld-rail-scroll, .meldzone .meld-list');
+    const scroller = el.closest('.meld-rail-scroll, .man3a-slot-cards, .meldzone .meld-list');
     if (scroller) {
       const clip = scroller.getBoundingClientRect();
       if (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom) continue;
@@ -2787,6 +2799,9 @@ window.addEventListener('pointerup', (e) => {
       enterIds = new Set();
       enterDelay = new Map();
       enterFrom = new Map();
+    } else if (zname === 'stage') {
+      hintMeldSlot(pendingGroups(), new Set([d.card.id]), Number(zone.dataset.slot));
+      render();
     } else if (zname === 'meld') addCardsToMeld([d.card], +zone.dataset.meld);
     else if (zname === 'pile' || (zname === null && nearDeck(f))) {
       pending = pending.filter((id) => id !== d.card.id);
@@ -2798,7 +2813,7 @@ window.addEventListener('pointerup', (e) => {
   }
 
   if (zname === 'pile') humanThrow(d.card, false, d.src, power);
-  else if (zname === 'stage') stageCards(d.cards, f);
+  else if (zname === 'stage') stageCards(d.cards, f, Number(zone.dataset.slot));
   else if (zname === 'meld') {
     if (G.farchaOption && G.farchaOption.seat === 0 && d.cards.every(isFarchaPlanCard)) stageCards(d.cards, f);
     else addCardsToMeld(d.cards, +zone.dataset.meld);
@@ -2969,8 +2984,7 @@ function youChipHTML() {
 }
 
 // Opponents' hands show card backs only, including in online rooms.
-function opponentHandsHTML() {
-  return [1, 2, 3].map(seat => {
+function opponentHandHTML(seat) {
     const count = countFor(seat);
     if (!count || isSeatKicked(seat)) return '';
     const shown = Math.min(count, 19);
@@ -2981,7 +2995,26 @@ function opponentHandsHTML() {
       return `<i class="back3d" style="left:${i * step}px;top:${Math.min(10, k * k * .12)}px;transform:rotate(${k * 1.7}deg);z-index:${i}"></i>`;
     }).join('');
     return `<div class="opponent-hand opponent-hand-${seat}" role="img" aria-label="${escapeHTML(NAMES[seat])}: ${count} hidden cards"><div class="opponent-fan" style="width:${width}px">${cards}</div></div>`;
-  }).join('');
+}
+
+function opponentHandsHTML() {
+  return [1, 2, 3].map(opponentHandHTML).join('');
+}
+
+// During the deal, update only the receiving hand and its count.
+function renderDealHands(seat) {
+  const chip = stage.querySelector(`.chip[data-seat="${seat}"]`);
+  const badge = chip?.querySelector('.chip-count');
+  const n = countFor(seat);
+  if (badge) badge.textContent = G.ser9a ? `${n}/${ser9aMaxFor(seat)}` : `${n} card${n === 1 ? '' : 's'}`;
+  if (seat === 0) {
+    stage.querySelectorAll('.handcard').forEach(el => el.remove());
+    stage.querySelector('.deck-stack')?.insertAdjacentHTML('beforebegin', handHTML());
+  } else {
+    const old = stage.querySelector(`.opponent-hand-${seat}`);
+    if (old) old.outerHTML = opponentHandHTML(seat);
+    else chip?.insertAdjacentHTML('beforebegin', opponentHandHTML(seat));
+  }
 }
 
 function reactBarHTML() {
@@ -3048,26 +3081,40 @@ function pendingGroups() {
   return list.map((g) => orderMeldCards(g));
 }
 
-// Five invisible drop rectangles in front of you. They hold your laid melds
-// and any cards staged for a meld, and each one accepts a drop.
+// Four independent drop spaces. Extra groups remain accessible by scrolling
+// within a space, so the display never limits the legal number of melds.
 function meldslotsHTML() {
   if (online.spectator) return '';
   const items = [
-    ...meldEntries(0).map(x => ({ kind: 'meld', ...x })),
+    ...meldEntries(0).map(x => ({ kind: 'meld', ...x, group: x.m.cards })),
     ...pendingGroups().map(group => ({ kind: 'pending', group })),
   ];
-  const w = 88;
-  const lap = 12;
-  const groups = items.map(item => {
-    if (item.kind === 'meld') return `<div class="meld-display">${meldHTML(item.m, item.idx, { w, lap })}</div>`;
-    return `<div class="pending-group">${item.group.map((c, j) =>
-      `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
-    ).join('')}</div>`;
+  const slots = Array.from({ length: 4 }, () => []);
+  const unassigned = [];
+  for (const item of items) {
+    const hint = item.group.map(c => meldSlotHints.get(c.id)).find(n => n != null);
+    if (hint != null && slots[hint]) slots[hint].push(item);
+    else unassigned.push(item);
+  }
+  for (const item of unassigned) {
+    const idx = slots.reduce((best, s, i) => s.length < slots[best].length ? i : best, 0);
+    slots[idx].push(item);
+    for (const c of item.group) meldSlotHints.set(c.id, idx);
+  }
+  const w = 68, lap = 22;
+  const spaces = slots.map((items, slot) => {
+    const cards = items.map(item => {
+      if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
+      return `<div class="pending-group">${item.group.map((c, j) =>
+        `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
+      ).join('')}</div>`;
+    }).join('');
+    return `<div class="zone man3a-slot ${items.length ? 'occupied' : ''}" data-zone="stage" data-slot="${slot}" aria-label="Man3a space ${slot + 1}">
+      <span class="man3a-slot-title">${G.opened[0] ? 'Meld' : 'Man3a'} ${slot + 1}</span>
+      <div class="man3a-slot-cards" tabindex="0">${cards || '<span class="slot-empty">Drop meld</span>'}</div>
+    </div>`;
   }).join('');
-  return `<div class="zone meldslot meld-rail ${items.length ? 'has-item' : ''}" data-zone="stage" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px">
-    ${items.length ? `<div class="meld-rail-label">${G.opened[0] ? 'Your melds' : 'Man3a · staged melds'}</div>` : ''}
-    <div class="meld-rail-scroll" tabindex="0" aria-label="Your melds"><div class="meld-rail-content">${groups || '<span class="meld-drop-hint">Drop cards here to arrange a meld</span>'}</div></div>
-  </div>`;
+  return `<div class="man3a-slots" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px">${spaces}</div>`;
 }
 
 function handHTML() {

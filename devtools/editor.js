@@ -1,4 +1,6 @@
 const targets = [
+  ['Man3a space', '.man3a-slot[data-slot]'],
+  ['Opponent hand', '.opponent-hand'],
   ['Man3a counter', '.counter'], ['Hand cards', '.handcard'],
   ['Player plate', '.chip[data-seat]'], ['Turn clock', '.timer'],
   ['Turn actions', '.turn-actions'], ['Chat', '.chat.dual-chat'], ['Scores', '.scores-paper'],
@@ -9,7 +11,7 @@ const targets = [
   ['Website hero', '.hero-copy, .hero-art'], ['Website card', '.mode-card, .try-panel, .invite-door'],
   ['Background', '.frame-bg'],
 ];
-const allCards = '.handcard, .pilecard, .fan-card, .meld .card3d, .pending-group .card3d';
+const allCards = '.handcard, .pilecard, .fan-card, .meld .card3d, .pending-group .card3d, .opponent-fan .back3d';
 const initial = () => ({ x: 0, y: 0, size: 100 });
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 const validColor = c => typeof c === 'string' && /^#[\da-f]{6}$/i.test(c);
@@ -23,6 +25,11 @@ function colorHex(value, fallback) {
 function identify(el) {
   for (const [name, selector] of targets) {
     if (!el.matches(selector)) continue;
+    if (name === 'Man3a space') return { name: `Man3a space ${Number(el.dataset.slot) + 1}`, selector: `.man3a-slot[data-slot="${el.dataset.slot}"]` };
+    if (name === 'Opponent hand') {
+      const seat = [1, 2, 3].find(n => el.classList.contains('opponent-hand-' + n));
+      return { name: `Opponent hand ${seat}`, selector: '.opponent-hand-' + seat };
+    }
     if (name === 'Player plate') return { name, selector: `.chip[data-seat="${el.dataset.seat}"]` };
     if (selector.includes(',')) return { name, selector: Array.from(el.classList).find(c => ['pause-card', 'pop-card', 'audio-panel', 'hero-copy', 'hero-art', 'mode-card', 'try-panel', 'invite-door'].includes(c)) ? '.' + Array.from(el.classList).find(c => ['pause-card', 'pop-card', 'audio-panel', 'hero-copy', 'hero-art', 'mode-card', 'try-panel', 'invite-door'].includes(c)) : selector };
     return { name, selector };
@@ -81,7 +88,7 @@ export function installVisualEditor(root, host) {
       if (rules.length) css += `${selector} { ${rules.join('; ')}; }\n`;
       if (validColor(p.text) && !/card/i.test(selector)) css += `:is(${selector}) * { color: ${p.text} !important; }\n`;
     }
-    style.textContent = css;
+    style.textContent = css + 'body.rami-picking .opponent-hand { pointer-events: auto !important; }';
   }
   function current() { return selected ? (edits[selected.selector] ||= initial()) : null; }
   function anchor() {
