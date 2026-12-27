@@ -16,6 +16,9 @@ const groups = {
   'Man3a space 2': '.man3a-slot[data-slot="1"]',
   'Man3a space 3': '.man3a-slot[data-slot="2"]',
   'Man3a space 4': '.man3a-slot[data-slot="3"]',
+  'Meld spaces · right': '.opponent-meld-spaces[data-owner="1"]',
+  'Meld spaces · across': '.opponent-meld-spaces[data-owner="2"]',
+  'Meld spaces · left': '.opponent-meld-spaces[data-owner="3"]',
   'Opponent hand · right': '.opponent-hand-1',
   'Opponent hand · across': '.opponent-hand-2',
   'Opponent hand · left': '.opponent-hand-3',
@@ -37,7 +40,7 @@ const clamp = (n, a, b, fallback) => Number.isFinite(Number(n)) ? Math.min(b, Ma
 const key = 'rami:devtools:v1';
 let prefs = { brightness: 100, accent: '#9ce6c9', outlines: false, groups: {} };
 try {
-  const saved = JSON.parse(localStorage.getItem(key) || '{}');
+  const saved = JSON.parse(localStorage.getItem(key) || 'null') || window.__rami?.savedDesign?.config?.visuals || {};
   prefs.brightness = clamp(saved.brightness ?? 100, 25, 180, 100);
   if (/^#[0-9a-f]{6}$/i.test(saved.accent)) prefs.accent = saved.accent;
   prefs.outlines = saved.outlines === true;
@@ -117,6 +120,10 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
         <section><h3>Save or share settings</h3><p class="sub">Copy the settings below to keep a backup or send your design changes.</p>
           <textarea id="visual-config" rows="5" aria-label="Visual settings JSON" placeholder="Export settings or paste a backup"></textarea>
           <div class="row"><button id="export-visual">Export to text</button><button id="import-visual">Import text</button></div>
+          <div class="row"><button id="restore-positions">Restore previous positions</button></div>
+          <div class="row"><button class="primary" id="save-project">Save to project code</button></div>
+          <label>Auto-save to project <input type="checkbox" id="auto-save-project" checked></label>
+          <p class="sub">Writes the current appearance and layout to app/table-design.css and app/table-design.js on this computer.</p>
           <p class="sub" id="config-status" role="status"></p>
         </section>
       </div>
@@ -156,6 +163,11 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
   </aside>`;
 const $ = id => root.getElementById(id);
 const editor = installVisualEditor(root, host);
+// In the editor, rebuild saved styles from the editable settings.
+if (window.__rami?.savedDesign) {
+  const savedSheet = document.querySelector('link[href="table-design.css"]');
+  if (savedSheet) savedSheet.disabled = true;
+}
 let tab = 'visual';
 let opened = false;
 function open(value) {
@@ -189,7 +201,7 @@ $('outlines').checked = prefs.outlines;
 $('global').oninput = e => { prefs.brightness = +e.target.value; $('global-val').textContent = prefs.brightness + '%'; update(); };
 $('accent').oninput = e => { prefs.accent = e.target.value; update(); };
 $('outlines').onchange = e => { prefs.outlines = e.target.checked; update(); };
-function update() { applyVisuals(); save(); }
+function update() { applyVisuals(); save(); queueProjectSave(); }
 for (const name of Object.keys(groups)) $('group').add(new Option(name, name));
 const labels = { brightness: 'Brightness', opacity: 'Opacity', x: 'Horizontal offset', y: 'Vertical offset', scale: 'Size' };
 function syncGroup() {
@@ -243,6 +255,7 @@ function syncLayout() {
       const result = a.setTableLayout({ [key]: +e.target.value });
       row.querySelector('output').textContent = result[key] + unit;
       $('layout-status').textContent = 'Saved in this browser.';
+      queueProjectSave();
     };
     $(parent).append(row);
   }
@@ -257,14 +270,53 @@ for (const btn of root.querySelectorAll('[data-layout-preset]')) btn.onclick = (
     spacious: { slotCardWidth: 76, slotOverlap: 12, slotGap: 20, backWidth: 50, backSpread: 165, handSpread: 125, handLift: 120 },
   };
   a.setTableLayout({ ...a.tableLayoutDefaults, ...presets[btn.dataset.layoutPreset] });
+  queueProjectSave();
   syncLayout();
   $('layout-status').textContent = 'Layout preset saved.';
 };
 window.addEventListener('rami-dev-ready', () => { if (tab === 'layout') syncLayout(); });
+let projectTimer = 0, projectSaving = false, projectAgain = false;
+try { $('auto-save-project').checked = localStorage.getItem('rami:auto-save-project') !== 'off'; } catch {}
+function queueProjectSave() {
+  if (!$('auto-save-project').checked || !api()?.tableLayout) return;
+  clearTimeout(projectTimer);
+  projectTimer = setTimeout(() => saveProject(true), 900);
+}
+$('auto-save-project').onchange = () => {
+  try { localStorage.setItem('rami:auto-save-project', $('auto-save-project').checked ? 'on' : 'off'); } catch {}
+  clearTimeout(projectTimer);
+  if ($('auto-save-project').checked) queueProjectSave();
+};
+window.addEventListener('rami-design-changed', queueProjectSave);
+async function saveProject(automatic = false) {
+  const layout = api()?.tableLayout;
+  if (!layout) { $('config-status').textContent = 'Open the local game page first.'; return; }
+  if (projectSaving) { projectAgain = true; return; }
+  projectSaving = true;
+  $('save-project').disabled = true;
+  try {
+    const css = (document.getElementById('rami-dev-overrides')?.textContent || '') + '\n' + editor.getCSS();
+    const response = await fetch('/__dev/save-design', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ css, layout, config: { visuals: prefs, editor: editor.getEdits() } }),
+    });
+    if (!response.ok) throw new Error();
+    $('config-status').textContent = automatic ? 'Auto-saved to project code.' : 'Saved to project code. Commit the two design files to publish.';
+  } catch { $('config-status').textContent = 'Could not save. Restart the local development server with the latest code.'; }
+  finally {
+    projectSaving = false;
+    $('save-project').disabled = false;
+    if (projectAgain) { projectAgain = false; queueProjectSave(); }
+  }
+}
+$('save-project').onclick = () => { clearTimeout(projectTimer); saveProject(); };
 $('export-visual').onclick = () => {
   $('visual-config').value = JSON.stringify({ version: 1, visuals: prefs, editor: editor.getEdits(), layout: api()?.tableLayout }, null, 2);
   $('visual-config').select();
   $('config-status').textContent = 'Settings ready to copy.';
+};
+$('restore-positions').onclick = () => {
+  $('config-status').textContent = editor.restorePrevious() ? 'Previous positions restored.' : 'No previous positions saved in this browser.';
 };
 $('import-visual').onclick = () => {
   try {

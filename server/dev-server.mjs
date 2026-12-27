@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { saveDesign } from './save-design.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const port = process.argv[2] === undefined ? 4173 : Number(process.argv[2]);
@@ -28,6 +29,28 @@ const server = http
     let p;
     try { p = decodeURIComponent(new URL(req.url, 'http://localhost').pathname); }
     catch { res.writeHead(400).end('Bad request'); return; }
+    if (p === '/__dev/save-design') {
+      const host = req.headers.host || '';
+      if (!devtools || req.method !== 'POST' || !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host) ||
+          req.headers.origin !== 'http://' + host || !req.headers['content-type']?.startsWith('application/json')) {
+        res.writeHead(403).end('Forbidden'); return;
+      }
+      let body = '', tooLarge = false;
+      req.setEncoding('utf8');
+      req.on('data', chunk => {
+        if (tooLarge) return;
+        body += chunk;
+        if (body.length > 160000) { tooLarge = true; res.writeHead(413).end('Too large'); }
+      });
+      req.on('end', async () => {
+        if (tooLarge) return;
+        try {
+          await saveDesign(root, JSON.parse(body));
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end('{"saved":true}');
+        } catch { res.writeHead(400).end('Could not save design'); }
+      });
+      return;
+    }
     const isDevFile = p.startsWith('/__dev/');
     if ((isDevFile && (!devtools || !devFiles.has(p.slice(7)))) ||
         (!isDevFile && !/^\/(?:$|index\.html$|site(?:-modern)?\.(?:css|js)$|(?:app|assets|engine)\/)/.test(p))) {

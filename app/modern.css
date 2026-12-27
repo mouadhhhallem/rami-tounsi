@@ -179,15 +179,18 @@
 
 /* Hidden hands sit beside each player's name. */
 .opponent-hand { position: absolute; width: 240px; height: 108px; z-index: 12; pointer-events: none; }
-.opponent-fan { position: relative; height: 80px; margin: 0 auto; }
+.opponent-fan {
+  position: absolute; left: 50%; top: 50%; height: 108px; margin: 0;
+  transform: translate(-50%, -50%) rotate(var(--seat-angle, 0deg));
+}
 .opponent-fan .back3d {
   position: absolute; width: 44px; height: 76px; border-radius: 5px;
   transform-origin: 50% 90%;
   box-shadow: 0 1px 0 #bba982, 0 3px 5px rgba(0,0,0,.5);
 }
-.opponent-hand-1 { right: 274px; top: 184px; }
-.opponent-hand-3 { left: 274px; top: 184px; }
-.opponent-hand-2 { left: calc(var(--fw) / 2 + 210px); top: 70px; }
+.opponent-hand-1 { right: 274px; top: 166px; width: 100px; height: 200px; --seat-angle: 90deg; }
+.opponent-hand-3 { left: 274px; top: 166px; width: 100px; height: 200px; --seat-angle: -90deg; }
+.opponent-hand-2 { left: calc(var(--fw) / 2 + 210px); top: 4px; --seat-angle: 180deg; }
 .meldzone.owner2 { left: calc(var(--fw) / 2 - 245px); width: 490px; height: 126px; }
 .meldzone.seat-left, .meldzone.seat-right { top: calc(var(--fh) / 2 - 166px); height: 126px; }
 .meld-rail.has-item { border-color: transparent; background: transparent; }
@@ -225,9 +228,26 @@
   font: 600 13px "Alexandria", sans-serif; pointer-events: none;
 }
 .man3a-slot-cards {
-  flex: 1; min-height: 0; display: flex; align-items: center; gap: 12px;
+  flex: 1; min-height: 0; display: flex; align-items: center; justify-content: safe center; gap: 12px;
   padding: 4px 9px 8px; overflow: auto hidden; scrollbar-width: thin;
 }
+.zone.hand { top: calc(var(--fh) - 426px); height: 240px; }
+.deck-stack { top: calc(var(--fh) - 400px); }
+.opponent-meld-spaces {
+  position: absolute; z-index: 14; height: 108px; display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; pointer-events: none;
+}
+.opponent-meld-slot {
+  min-width: 0; border-radius: 10px; border: 1px dashed rgba(244,206,139,.19);
+  background: rgba(30,12,8,.12); display: flex; align-items: stretch;
+}
+.opponent-meld-slot.occupied { border-style: solid; border-color: rgba(244,206,139,.3); }
+.opponent-meld-cards {
+  min-width: 0; width: 100%; display: flex; align-items: center; justify-content: safe center;
+  gap: 8px; padding: 3px; overflow: auto hidden; scrollbar-width: thin; pointer-events: auto;
+}
+.opponent-meld-cards .meld { flex: none; pointer-events: auto; }
+.opponent-meld-cards .card3d { border-radius: 5px; }
 .man3a-slot-cards > .meld, .man3a-slot-cards > .pending-group { flex: none; margin: 0; }
 .man3a-slot-cards .card3d { border-radius: 6px; }
 .slot-empty { margin: auto; color: rgba(255,226,179,.48); font-size: 13px; white-space: nowrap; }

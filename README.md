@@ -53,7 +53,10 @@ shared assets.
 Open the local game page and choose **Dev tools** at the top right, or press
 Ctrl+Shift+D. The Layout tab adjusts Man3a cards, opponent fans and your hand.
 Visuals provides a click editor, panel controls and settings export/import.
-Changes are saved in that browser. Developer tools are unavailable on the
+Changes are saved in that browser. **Auto-save to project** also writes changes
+to `app/table-design.css` and `app/table-design.js` after editing. Turn it off
+to save manually with **Save to project code**. Commit those files to publish
+the design. Developer tools are unavailable on the
 production site. To use another port, run `node server/dev-server.mjs 4297`
 and open http://127.0.0.1:4297/app/.
 

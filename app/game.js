@@ -4,6 +4,7 @@
 // the tapis. Rules come from engine/rami-engine.js (confirmed rules in RULEBOOK.md).
 
 import { TARGETS, FRICH_SECONDS, xMarks, orderMeldCards, canExtendMeld, scoreMeld } from '../engine/rami-engine.js';
+import TABLE_DESIGN from './table-design.js';
 import {
   createMatch,
   beginRound,
@@ -109,7 +110,7 @@ const TABLE_LAYOUT_LIMITS = {
   slotCardWidth: [52, 80], slotOverlap: [0, 36], slotGap: [4, 28],
   backWidth: [28, 56], backSpread: [70, 170], handSpread: [75, 140], handLift: [0, 150],
 };
-let tableLayout = { ...TABLE_LAYOUT_DEFAULTS };
+let tableLayout = validTableLayout(TABLE_DESIGN.layout || {});
 let layoutRenderFrame = 0;
 function validTableLayout(values) {
   const result = { ...TABLE_LAYOUT_DEFAULTS };
@@ -119,7 +120,10 @@ function validTableLayout(values) {
   return result;
 }
 if (window.RAMI_DEVTOOLS === true) {
-  try { tableLayout = validTableLayout(JSON.parse(localStorage.getItem('rami:table-layout:v1') || '{}')); } catch {}
+  try {
+    const saved = localStorage.getItem('rami:table-layout:v1');
+    if (saved) tableLayout = validTableLayout(JSON.parse(saved));
+  } catch {}
 }
 const W_STOCK = 74;
 const W_FLY = 80;
@@ -240,11 +244,11 @@ function layout() {
   // Keep the fan clear of the Rachma panel on the left and the buttons on the right.
   HAND_CX = FW / 2 + 49;
   HAND_MAX_W = Math.min(870, FW - 560);
-  HAND_BASE = FH - 196;
-  DECK = { x: FW - 82, y: FH - 232 };
+  HAND_BASE = FH - 410;
+  DECK = { x: FW - 82, y: FH - 330 };
   PILE = { x: FW / 2, y: FH / 2 - 75 };
-  const stageWidth = Math.min(1040, FW - 400);
-  SLOT_ROW = { x: FW / 2 - stageWidth / 2, y: FH - 402, w: stageWidth, h: 182 };
+  const stageWidth = Math.min(1040, FW - 620);
+  SLOT_ROW = { x: HAND_CX - stageWidth / 2, y: FH - 196, w: stageWidth, h: 182 };
   root.style.setProperty('--s', s);
   root.style.setProperty('--fw', FW + 'px');
   root.style.setProperty('--fh', FH + 'px');
@@ -2456,7 +2460,7 @@ function zoneAt(x, y) {
   let bestP = 99;
   for (const el of els) {
     const r = el.getBoundingClientRect();
-    const scroller = el.closest('.meld-rail-scroll, .man3a-slot-cards, .meldzone .meld-list');
+    const scroller = el.closest('.meld-rail-scroll, .man3a-slot-cards, .opponent-meld-cards, .meldzone .meld-list');
     if (scroller) {
       const clip = scroller.getBoundingClientRect();
       if (x < clip.left || x > clip.right || y < clip.top || y > clip.bottom) continue;
@@ -3072,25 +3076,24 @@ function meldEntries(owner) {
   return G.melds.map((m, idx) => ({ m, idx })).filter((x) => x.m.owner === owner);
 }
 
-// Felt melds for the three opponents, each group kept in front of its seat.
-// Your own melds live in the five table slots in front of you.
+// Each seat has four spaces, rotated toward its player.
 function feltMeldsHTML() {
-  let out = '';
-  const top = meldEntries(2);
-  if (top.length) {
-    // Am Salah's melds sit in front of him, under his name plate, not in the centre.
-    out += `<div class="meldzone owner2" data-owner="2"><div class="meld-list">${top
-      .map((x) => meldHTML(x.m, x.idx, { w: 68, lap: 10 }))
-      .join('')}</div></div>`;
-  }
-  for (const owner of [3, 1]) {
-    const entries = meldEntries(owner);
-    if (!entries.length) continue;
-    out += `<div class="meldzone owner${owner} ${owner === 3 ? 'seat-left' : 'seat-right'}" data-owner="${owner}">
-      <div class="meld-list">${entries.map((x) => meldHTML(x.m, x.idx, { w: 68, lap: 10 })).join('')}</div>
-    </div>`;
-  }
-  return out;
+  return [1, 2, 3].filter(seat => !isSeatKicked(seat)).map(seat => {
+    const across = seat === 2;
+    const width = across ? Math.min(620, FW - 820) : Math.min(400, Math.max(300, FH - 650));
+    const x = across ? FW / 2 : seat === 3 ? 440 : FW - 440;
+    const y = across ? 208 : Math.max(420, FH / 2 - 45);
+    const angle = across ? 180 : seat === 3 ? -90 : 90;
+    const entries = meldEntries(seat);
+    const spaces = Array.from({ length: 4 }, (_, slot) => {
+      const groups = entries.filter((_, i) => Math.min(i, 3) === slot);
+      return `<div class="opponent-meld-slot ${groups.length ? 'occupied' : ''}"><div class="opponent-meld-cards">
+        ${groups.map(({ m, idx }) => meldHTML(m, idx, { w: across ? 48 : 36, lap: across ? 16 : 22 })).join('')}
+      </div></div>`;
+    }).join('');
+    return `<div class="opponent-meld-spaces" data-owner="${seat}" aria-label="${escapeHTML(NAMES[seat])} meld spaces"
+      style="left:${x}px;top:${y}px;width:${width}px;transform:translate(-50%,-50%) rotate(${angle}deg)">${spaces}</div>`;
+  }).join('');
 }
 
 // Staged cards, grouped into the melds the engine sees.
@@ -3133,8 +3136,7 @@ function meldslotsHTML() {
       ).join('')}</div>`;
     }).join('');
     return `<div class="zone man3a-slot ${items.length ? 'occupied' : ''}" data-zone="stage" data-slot="${slot}" aria-label="Man3a space ${slot + 1}">
-      <span class="man3a-slot-title">${G.opened[0] ? 'Meld' : 'Man3a'} ${slot + 1}</span>
-      <div class="man3a-slot-cards" tabindex="0">${cards || '<span class="slot-empty">Drop meld</span>'}</div>
+      <div class="man3a-slot-cards" tabindex="0">${cards}</div>
     </div>`;
   }).join('');
   return `<div class="man3a-slots" style="left:${SLOT_ROW.x}px;top:${SLOT_ROW.y}px;width:${SLOT_ROW.w}px;height:${SLOT_ROW.h}px;--slot-gap:${tableLayout.slotGap}px">${spaces}</div>`;
@@ -5775,6 +5777,7 @@ if (window.RAMI_DEVTOOLS === true) window.__rami = {
   get settings() { return { ...SETTINGS }; },
   get defaults() { return { ...DEFAULT_SETTINGS }; },
   get tableLayout() { return { ...tableLayout }; },
+  get savedDesign() { return structuredClone(TABLE_DESIGN); },
   get tableLayoutDefaults() { return { ...TABLE_LAYOUT_DEFAULTS }; },
   get tableLayoutLimits() { return { ...TABLE_LAYOUT_LIMITS }; },
   setTableLayout(values) {
