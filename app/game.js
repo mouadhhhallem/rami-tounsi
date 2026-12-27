@@ -209,7 +209,20 @@ const fxLayer = document.getElementById('fx-layer');
 const ghostEl = document.getElementById('ghost-layer');
 const ejectLayer = document.getElementById('eject-layer');
 const root = document.documentElement;
+const phoneMedia = matchMedia('(max-width: 600px), (max-height: 520px) and (pointer: coarse)');
+let phoneFullscreenTried = false;
 
+// Fullscreen and orientation locks require a user gesture and browser support.
+function enterPhoneFullscreen() {
+  if (!phoneMedia.matches || phoneFullscreenTried || navigator.standalone) return;
+  phoneFullscreenTried = true;
+  try {
+    const request = root.requestFullscreen || root.webkitRequestFullscreen;
+    Promise.resolve(isFullscreen() ? undefined : request?.call(root, { navigationUI: 'hide' }))
+      .then(() => screen.orientation?.lock?.('landscape'))
+      .catch(() => {});
+  } catch {}
+}
 // ---------- Layout (one design frame, scaled to fill the viewport) ----------
 
 let L = { s: 1, ox: 0, oy: 0, vw: innerWidth, vh: innerHeight };
@@ -464,6 +477,8 @@ function paintClock(left) {
   if (panel) panel.classList.toggle('hurry', left <= 5 && left > 0 && !G.over && !G.jokerPlan && !G.showResult && (!paused || onlineMode()));
   const fr = document.getElementById('frich-count');
   if (fr) fr.textContent = left;
+  const phoneClock = document.getElementById('phone-clock');
+  if (phoneClock && G) phoneClock.textContent = `${left}s · Round ${G.round}`;
 }
 
 function sortHuman() {
@@ -1722,7 +1737,7 @@ function showEjection({ targetSeat, name, wasCheating, remainingSeats }) {
       </div>`;
     })
     .join('');
-  const mainTitle = wasCheating ? 'IMPOSTOR! كان يسرق' : 'NOT STEALING • ما كانش يسرق';
+  const mainTitle = wasCheating ? 'IMPOSTOR! Was stealing' : 'NOT STEALING';
   const subTitle = wasCheating
     ? `${safeName} was caught stealing from the table.`
     : `${safeName} was NOT stealing this round.`;
@@ -3648,11 +3663,12 @@ function helpListHTML() {
 
 function menuHomeHTML() {
   const mSnap = music.snapshot();
-  return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
-    <p class="door-ar" lang="ar" dir="rtl">أهلاً وسهلاً</p>
+  return `<img class="door-brand-logo" src="../assets/rami-icon-192.png" alt="">
+    <p class="door-ar">Welcome</p>
     <h2 id="menu-title">Choose your table.</h2>
     <p class="door-lede">Four seats, 108 cards and a lantern-lit room in Sidi Bou Said. Open a private table and send the link to friends, or sit down with the house regulars.</p>
     <p class="mode-note">Classic Rami · Four seats · Frich every round</p>
+    <p class="phone-install-note">For an app-like view, use your browser’s Add to Home Screen or Install app option.</p>
     <div class="door-actions">
       <button class="m-btn brass" data-action="online-create">Open an online table</button>
       <button class="m-btn online" data-action="online-join">Join with a room code</button>
@@ -3729,10 +3745,10 @@ function menuShell(panelHTML) {
     <div class="menu-wrap">
       <div class="menu-left">
         <a class="m-brand" href="../" aria-label="Tunisian Rami, home">
-          <svg aria-hidden="true"><use href="#star8"/></svg>
-          <span><b lang="ar" dir="rtl">رامي تونسي</b><em>TUNISIAN RAMI</em></span>
+          <img class="app-brand-mark" src="../assets/rami-icon-192.png" alt="">
+          <span><b>Tunisian Rami</b><em>Card Café</em></span>
         </a>
-        <p class="m-kicker"><svg aria-hidden="true"><use href="#star8"/></svg><span lang="ar" dir="rtl">رمضان كريم</span> — Ramadan nights at Tunisian Rami</p>
+        <p class="m-kicker"><svg aria-hidden="true"><use href="#star8"/></svg>Ramadan nights at Tunisian Rami</p>
         <h1 class="m-title">Pull up<br><span>a chair.</span></h1>
         <p class="m-lede">Tunisian Rami at a Sidi Bou Said table. Share a private room with friends or face the house regulars, one lantern-lit table, no sign-up.</p>
         <ul class="m-facts"><li>4 seats</li><li>108 cards</li><li>45-second turns</li><li>71 to open</li></ul>
@@ -3773,7 +3789,7 @@ function onlineEntryHTML(kind) {
   const name = online.savedName || storedName() || '';
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
     <button class="door-back" data-action="online-entry-back">Back</button>
-    <p class="door-ar" lang="ar" dir="rtl">${isJoin ? 'مرحبا' : 'أهلاً'}</p>
+    <p class="door-ar">${isJoin ? 'Join a table' : 'Welcome'}</p>
     <h2 id="menu-title">${isJoin ? 'Join a private table.' : 'Open your table.'}</h2>
     <p class="door-lede">${isJoin ? 'Type your name and the four-character code from your invite. You take the next free seat — or watch if the table is already playing.' : 'You get a private four-seat table and a link to share. Friends open the link and sit down — no account, no download.'}</p>
     <div class="online-form" data-online-form="${kind}">
@@ -3787,7 +3803,7 @@ function onlineEntryHTML(kind) {
 
 function onlineConnectingHTML() {
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
-    <p class="door-ar" lang="ar" dir="rtl">لحظة</p>
+    <p class="door-ar" >Please wait</p>
     <h2 id="menu-title">Opening the table…</h2>
     <p class="door-lede">Connecting to the Tunisian Rami table server.</p>
     <div class="online-spinner" aria-hidden="true"></div>
@@ -3833,7 +3849,7 @@ function waitingPanelHTML() {
     actions = `<p class="door-note">You are seated. Waiting for the host to start the match — ${escapeHTML(roomNote)}.</p>`;
   }
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
-    <p class="door-ar" lang="ar" dir="rtl">${online.spectator ? 'مشاهدة' : 'أهلاً وسهلاً'}</p>
+    <p class="door-ar">${online.spectator ? 'Spectating' : 'Welcome'}</p>
     <h2 id="menu-title">${online.spectator ? 'Watching the table.' : 'The table is filling.'}</h2>
     <div class="room-share">
       <div class="room-code"><span>Room</span><b>${escapeHTML(code)}</b></div>
@@ -5158,6 +5174,7 @@ function render() {
   const rail = stage.querySelector('.meld-rail-scroll');
   if (rail) rail.scrollLeft = railAtEnd ? rail.scrollWidth : railLeft;
   document.body.classList.toggle('menu-active', !G);
+
   restoreChatInput(chatFocus);
   if (G) {
     G.landPile = false;
@@ -5680,6 +5697,11 @@ document.addEventListener(
 
 // Browsers only allow audible playback after a real gesture; unlock both the
 // synthesized cues and the YouTube players from the first tap or keypress.
+document.addEventListener('click', e => {
+  if (!e.isTrusted || !e.target.closest('#hero') ||
+      e.target.closest('[data-action="fullscreen"], input, select, textarea, a')) return;
+  enterPhoneFullscreen();
+}, true);
 window.addEventListener(
   'pointerdown',
   () => {

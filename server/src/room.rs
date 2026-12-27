@@ -829,7 +829,7 @@ pub fn msg_for(room: &Room, viewer: usize, g: &GameState, event: Option<&Value>)
             let target_name = e.get("name").and_then(|v| v.as_str()).unwrap_or("A player");
             let cheating = e.get("wasCheating").and_then(|v| v.as_bool()).unwrap_or(false);
             if cheating {
-                format!("{target_name} was kicked — IMPOSTOR! كان يسرق.")
+                format!("{target_name} was kicked — IMPOSTOR! Was stealing.")
             } else {
                 format!("{target_name} was kicked — not stealing.")
             }

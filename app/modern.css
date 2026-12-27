@@ -273,3 +273,8 @@
 .timer { min-width: 142px; height: 44px; }
 .timer svg { width: 32px; height: 32px; }
 .timer.hurry { animation: none; }
+
+/* Tunisian Rami artwork */
+.app-brand-mark { width: 42px; height: 42px; object-fit: contain; border-radius: 10px; }
+.door-brand-logo { width: 62px; height: 62px; object-fit: contain; border-radius: 14px; margin: 0 auto 8px; }
+.phone-install-note { display: none; }

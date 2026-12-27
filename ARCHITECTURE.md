@@ -98,7 +98,7 @@ Date: 2026-12-23. Status: implemented in `server/` (Rust + Axum WebSocket) and
 
 ## 1. Process and routes
 
-`dar-rami-server` is a single Axum 0.7 process that serves both HTTP and WebSocket:
+`tunisian-rami-server` is a single Axum 0.7 process that serves both HTTP and WebSocket:
 
 | Route | Purpose |
 |---|---|

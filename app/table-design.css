@@ -2,7 +2,6 @@
 :root { --ui-accent: #9ce6c9; --mint-action: #9ce6c9; }
 #hero, body > .site-head, body > main, body > footer, body > section { filter: brightness(104%); }
 .m-btn.brass, .turn-action-row:not(.secondary) button:not(:disabled), .btn.primary, .btn-brass { background-color: #9ce6c9 !important; border-color: #9ce6c9 !important; background-image: none !important; }
-:is(.frame-bg) { translate: 0px -1px; }
 :is(.chip) { filter: brightness(116%) !important; opacity: 0.85 !important; translate: 1px -6px; scale: 0.98; }
 :is(.chip[data-seat="0"]) { filter: brightness(110%) !important; }
 :is(.timer) { filter: brightness(180%) !important; opacity: 0.74 !important; translate: 15px -2px; scale: 1.11; }
@@ -14,22 +13,38 @@
 :is(.handcard) { translate: -36px -34px; scale: 1.25; }
 :is(.meldzone, .meldslot) { filter: brightness(84%) !important; translate: -1px 0px; }
 
-.counter { translate: -52px 29px !important; scale: 1.23 !important; }
-.door-panel { translate: -4px -14px !important; }
-.chip[data-seat="3"] { translate: -21px 261px !important; scale: 0.81 !important; }
-.chip[data-seat="2"] { translate: -4px 31px !important; scale: 0.87 !important; }
-.frame-bg { translate: 3px 8px !important; }
-.deck-stack { translate: -59px 53px !important; scale: 1.27 !important; }
-.handcard[data-hand-index="1"] { translate: 0px -80px !important; scale: 1.12 !important; }
-.scores-paper { scale: 1.65 !important; }
-.handcard[data-hand-index="5"] { translate: 1px 0px !important; scale: 1.25 !important; }
-.handcard[data-hand-index="3"] { scale: 1.25 !important; }
-.chip[data-seat="1"] { translate: 22px 225px !important; scale: 0.83 !important; }
+.counter { translate: -225px 772px !important; scale: 1.23 !important; }
+.door-panel { translate: -7px -16px !important; }
+.chip[data-seat="3"] { translate: -63px 192px !important; scale: 0.87 !important; rotate: 89deg !important; }
+.chip[data-seat="2"] { translate: -1px -66px !important; scale: 0.87 !important; }
+.deck-stack { translate: 10px 160px !important; scale: 1.03 !important; }
+body > #stage > div:nth-of-type(21) { translate: 0px -80px !important; scale: 1.12 !important; }
+body > #stage > div:nth-of-type(35) { scale: 1.65 !important; }
+body > #stage > div:nth-of-type(25) { translate: 1px 0px !important; scale: 1.25 !important; }
+body > #stage > div:nth-of-type(23) { scale: 1.25 !important; }
+.chip[data-seat="1"] { translate: 78px 216px !important; scale: 0.86 !important; rotate: -91deg !important; }
 .handcard, .pilecard, .fan-card, .meld .card3d, .pending-group .card3d { scale: 1.3 !important; }
-.chat.dual-chat { translate: -7px -162px !important; }
-.timer { translate: 13px 23px !important; }
-.center-pile { translate: 0px 88px !important; scale: 1.01 !important; }
+.chat.dual-chat { translate: -6px 381px !important; scale: 1.01 !important; }
+.opponent-hand-3 { translate: -121px 160px !important; scale: 1.17 !important; rotate: -180deg !important; }
+.opponent-hand-1 { translate: 129px 165px !important; scale: 1.23 !important; rotate: 180deg !important; }
+.opponent-hand-2 { translate: -329px 62px !important; scale: 1.21 !important; }
+body > #stage > div:nth-of-type(20) > button:nth-of-type(1) { translate: -264px 702px !important; scale: 0.98 !important; }
+.timer { translate: -548px 788px !important; }
+.center-pile { translate: 4px 49px !important; scale: 0.78 !important; }
 .center-pile .pilecard[data-card-id="87"] { scale: 0.8 !important; }
-.center-pile .pilecard[data-card-id="40"] { translate: -2px 0px !important; scale: 0.82 !important; }
+.center-pile .pilecard[data-card-id="40"] { translate: -5px 0px !important; scale: 1.3 !important; }
 .handcard { translate: -16px 209px !important; }
 .center-pile .pilecard[data-card-id="66"] { translate: -6px -11px !important; }
+.man3a-slot[data-slot="2"] { translate: -61px -215px !important; scale: 0.66 !important; }
+.man3a-slot[data-slot="1"] { translate: -1px -220px !important; scale: 0.64 !important; }
+.man3a-slot[data-slot="0"] { translate: 73px -223px !important; scale: 0.64 !important; }
+.man3a-slot[data-slot="3"] { translate: -137px -216px !important; scale: 0.67 !important; }
+.opponent-meld-spaces[data-owner="1"] { translate: 174px 50px !important; scale: 1.74 !important; }
+.opponent-meld-spaces[data-owner="3"] { translate: 76px 72px !important; scale: 1.69 !important; }
+.opponent-meld-spaces[data-owner="2"] { translate: 60px 63px !important; scale: 1.16 !important; }
+body > #stage > div:nth-of-type(18) > button:nth-of-type(1) { translate: 36px -108px !important; scale: 0.65 !important; }
+.scores-paper { translate: 1670px -710px !important; scale: 0.95 !important; }
+body > #stage > div:nth-of-type(10) > button:nth-of-type(6) { translate: 40px 124px !important; scale: 2 !important; }
+body > #stage > div:nth-of-type(10) { translate: 297px 75px !important; scale: 1.18 !important; }
+.menu-left { translate: -17px -15px !important; }
+

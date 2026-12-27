@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.3.0",
   "type": "module",
-  "description": "Dar Rami - Tunisian Rami: rulebook, tested engine, local play and accountless online rooms on a Rust WebSocket server",
+  "description": "Tunisian Rami - Tunisian Rami: rulebook, tested engine, local play and accountless online rooms on a Rust WebSocket server",
   "scripts": {
     "test": "node --test engine/rami-engine.test.js app/turn-controls.test.js assets/cardface.test.js server/dev-server.test.mjs server/save-design.test.mjs",
     "start": "node server/dev-server.mjs",

@@ -1,8 +1,8 @@
 [package]
-name = "dar-rami-server"
+name = "tunisian-rami-server"
 version = "0.1.0"
 edition = "2021"
-description = "Dar Rami - authoritative Rust + WebSocket server for private 4-seat tables"
+description = "Tunisian Rami - authoritative Rust + WebSocket server for private 4-seat tables"
 
 [dependencies]
 axum = { version = "0.7", features = ["ws"] }

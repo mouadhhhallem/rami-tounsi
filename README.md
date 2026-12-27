@@ -21,7 +21,7 @@ empty seats, spectators) served by a small Rust + Axum WebSocket server.
 │   ├── sound.js                   synthesized Web Audio cues
 │   └── music.js                   YouTube IFrame API radio + café ambience
 ├── server/
-│   ├── Cargo.toml                 dar-rami-server (Axum 0.7, tokio, serde, tower-http)
+│   ├── Cargo.toml                 tunisian-rami-server (Axum 0.7, tokio, serde, tower-http)
 │   ├── src/main.rs                WS protocol, rooms, timers, bots, static files
 │   ├── src/room.rs                room model, per-viewer rotation & sanitising
 │   ├── src/rules/cards.rs         Rust port of the pure rules
@@ -106,7 +106,7 @@ or build once and run the binary:
 
 ```
 npm run build:server
-server/target/release/dar-rami-server.exe
+server/target/release/tunisian-rami-server.exe
 ```
 
 Defaults to port **4175** (`PORT=8080` overrides; `RAMI_STATIC=/path` overrides
@@ -195,7 +195,7 @@ long-lived container with WebSocket support:
   `Dockerfile` (container listens on `PORT`, default `8080`; health check
   `/api/health`).
 - **Any VPS with Docker**:
-  `docker build -t dar-rami . && docker run -p 8080:8080 dar-rami`.
+  `docker build -t tunisian-rami . && docker run -p 8080:8080 tunisian-rami`.
 - **Just for tonight** — run `npm run server` on your PC and expose port 4175
   with a tunnel (for example `cloudflared tunnel --url http://127.0.0.1:4175`),
   then put the `wss://…` address in `app/config.js` (the tunnel also serves the

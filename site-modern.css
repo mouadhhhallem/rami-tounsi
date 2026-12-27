@@ -76,3 +76,14 @@ body { background: #0b211b; }
   .hero { background-position: 60% center; }
   .modes .mode-features { grid-template-columns: 1fr; }
 }
+
+.logo-art { min-height: 0; padding: 18px; }
+.logo-art img {
+  display: block; width: min(100%, 470px); height: auto;
+  border-radius: 20%; filter: drop-shadow(0 20px 32px #0008);
+}
+.brand-mark { object-fit: contain; border-radius: 9px; }
+@media (max-width: 680px) {
+  .logo-art { padding: 8px; }
+  .logo-art img { width: min(68vw, 300px); }
+}

@@ -19,7 +19,7 @@ export default {
           "brightness": 100,
           "opacity": 100,
           "x": 0,
-          "y": -1,
+          "y": 0,
           "scale": 100,
           "rotate": 0,
           "visible": true
@@ -325,8 +325,8 @@ export default {
     },
     "editor": {
       ".counter": {
-        "x": -52,
-        "y": 29,
+        "x": -225,
+        "y": 772,
         "size": 123
       },
       ".pop-card": {
@@ -335,39 +335,56 @@ export default {
         "size": 100
       },
       ".door-panel": {
-        "x": -4,
-        "y": -14,
+        "x": -7,
+        "y": -16,
         "size": 100
       },
       ".chip[data-seat=\"3\"]": {
-        "x": -21,
-        "y": 261,
-        "size": 81
+        "x": -63,
+        "y": 192,
+        "size": 87,
+        "rotate": 89
       },
       ".chip[data-seat=\"2\"]": {
-        "x": -4,
-        "y": 31,
+        "x": -1,
+        "y": -66,
         "size": 87
       },
-      ".frame-bg": {
-        "x": 3,
-        "y": 8,
-        "size": 100
-      },
       ".deck-stack": {
-        "x": -59,
-        "y": 53,
-        "size": 127
+        "x": 10,
+        "y": 160,
+        "size": 103
       },
       ".turn-actions": {
         "x": 0,
         "y": 0,
         "size": 100
       },
+      "body > #stage > div:nth-of-type(21)": {
+        "x": 0,
+        "y": -80,
+        "size": 112
+      },
+      "body > #stage > div:nth-of-type(35)": {
+        "x": 0,
+        "y": 0,
+        "size": 165
+      },
+      "body > #stage > div:nth-of-type(25)": {
+        "x": 1,
+        "y": 0,
+        "size": 125
+      },
+      "body > #stage > div:nth-of-type(23)": {
+        "x": 0,
+        "y": 0,
+        "size": 125
+      },
       ".chip[data-seat=\"1\"]": {
-        "x": 22,
-        "y": 225,
-        "size": 83
+        "x": 78,
+        "y": 216,
+        "size": 86,
+        "rotate": -91
       },
       ".handcard, .pilecard, .fan-card, .meld .card3d, .pending-group .card3d": {
         "x": 0,
@@ -375,37 +392,42 @@ export default {
         "size": 130
       },
       ".chat.dual-chat": {
-        "x": -7,
-        "y": -162,
-        "size": 100
+        "x": -6,
+        "y": 381,
+        "size": 101
       },
       ".opponent-hand-3": {
-        "x": 0,
-        "y": 0,
-        "size": 100,
-        "rotate": 0
+        "x": -121,
+        "y": 160,
+        "size": 117,
+        "rotate": -180
       },
       ".opponent-hand-1": {
-        "x": 0,
-        "y": 0,
-        "size": 100,
-        "rotate": 0
+        "x": 129,
+        "y": 165,
+        "size": 123,
+        "rotate": 180
       },
       ".opponent-hand-2": {
-        "x": 0,
-        "y": 0,
-        "size": 100,
+        "x": -329,
+        "y": 62,
+        "size": 121,
         "rotate": 0
       },
+      "body > #stage > div:nth-of-type(20) > button:nth-of-type(1)": {
+        "x": -264,
+        "y": 702,
+        "size": 98
+      },
       ".timer": {
-        "x": 13,
-        "y": 23,
+        "x": -548,
+        "y": 788,
         "size": 100
       },
       ".center-pile": {
-        "x": 0,
-        "y": 88,
-        "size": 101
+        "x": 4,
+        "y": 49,
+        "size": 78
       },
       ".center-pile .pilecard[data-card-id=\"87\"]": {
         "x": 0,
@@ -413,9 +435,9 @@ export default {
         "size": 80
       },
       ".center-pile .pilecard[data-card-id=\"40\"]": {
-        "x": -2,
+        "x": -5,
         "y": 0,
-        "size": 82
+        "size": 130
       },
       ".handcard": {
         "x": -16,
@@ -427,25 +449,95 @@ export default {
         "y": -11,
         "size": 100
       },
-      ".handcard[data-hand-index=\"1\"]": {
-        "x": 0,
-        "y": -80,
-        "size": 112
+      ".man3a-slot[data-slot=\"2\"]": {
+        "x": -61,
+        "y": -215,
+        "size": 66
       },
-      ".handcard[data-hand-index=\"3\"]": {
+      ".man3a-slot[data-slot=\"1\"]": {
+        "x": -1,
+        "y": -220,
+        "size": 64
+      },
+      ".man3a-slot[data-slot=\"0\"]": {
+        "x": 73,
+        "y": -223,
+        "size": 64
+      },
+      ".man3a-slot[data-slot=\"3\"]": {
+        "x": -137,
+        "y": -216,
+        "size": 67
+      },
+      ".opponent-meld-spaces[data-owner=\"1\"]": {
+        "x": 174,
+        "y": 50,
+        "size": 174
+      },
+      ".opponent-meld-spaces[data-owner=\"3\"]": {
+        "x": 76,
+        "y": 72,
+        "size": 169
+      },
+      ".handcard[data-hand-index=\"13\"]": {
         "x": 0,
         "y": 0,
-        "size": 125
+        "size": 100
       },
-      ".handcard[data-hand-index=\"5\"]": {
-        "x": 1,
+      ".handcard[data-hand-index=\"7\"]": {
+        "x": 0,
         "y": 0,
-        "size": 125
+        "size": 100
+      },
+      ".opponent-meld-spaces[data-owner=\"2\"]": {
+        "x": 60,
+        "y": 63,
+        "size": 116
+      },
+      "body > #stage > div:nth-of-type(18) > button:nth-of-type(1)": {
+        "x": 36,
+        "y": -108,
+        "size": 65
+      },
+      ".handcard, .pilecard, .fan-card, .meld .card3d, .pending-group .card3d, .opponent-fan .back3d": {
+        "x": 0,
+        "y": 0,
+        "size": 100
       },
       ".scores-paper": {
+        "x": 1670,
+        "y": -710,
+        "size": 95
+      },
+      "body > #stage > div:nth-of-type(10) > button:nth-of-type(2)": {
         "x": 0,
         "y": 0,
-        "size": 165
+        "size": 100
+      },
+      "body > #stage > div:nth-of-type(10) > button:nth-of-type(6)": {
+        "x": 40,
+        "y": 124,
+        "size": 200
+      },
+      "body > #stage > div:nth-of-type(10)": {
+        "x": 297,
+        "y": 75,
+        "size": 118
+      },
+      ".chip[data-seat=\"0\"]": {
+        "x": 0,
+        "y": 0,
+        "size": 100
+      },
+      ".menu-left": {
+        "x": -17,
+        "y": -15,
+        "size": 100
+      },
+      ".frame-bg": {
+        "x": 0,
+        "y": 0,
+        "size": 100
       }
     }
   }

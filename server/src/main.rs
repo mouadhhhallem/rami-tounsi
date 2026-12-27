@@ -1,4 +1,4 @@
-// Dar Rami online server: Rust + Axum WebSocket rooms, authoritative game state,
+// Tunisian Rami online server: Rust + Axum WebSocket rooms, authoritative game state,
 // server-side turn clocks, house bots for empty seats, and static file serving.
 
 mod room;
@@ -2405,7 +2405,7 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .unwrap_or_else(|e| panic!("could not bind port {port}: {e}"));
-    println!("Dar Rami online server on http://127.0.0.1:{port} (WebSocket: /ws)");
+    println!("Tunisian Rami online server on http://127.0.0.1:{port} (WebSocket: /ws)");
     println!("Serving files from {}", static_dir().display());
     axum::serve(listener, app).await.unwrap();
 }

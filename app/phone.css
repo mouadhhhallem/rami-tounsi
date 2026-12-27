@@ -1,0 +1,23 @@
+/* Keep the same table and controls as desktop, with touch-friendly sizing. */
+@media (pointer: coarse), (max-width: 600px) {
+  html, body { overscroll-behavior: none; }
+  .hero { -webkit-tap-highlight-color: transparent; }
+  .handcard, .pending-group .c, .deck-stack { touch-action: none; }
+  .handcard { -webkit-touch-callout: none; }
+  .table-controls button, .react-btn, .turn-actions button, .chat-send,
+  .chip button, .m-btn, .btn, .target-btn {
+    min-height: 54px;
+    touch-action: manipulation;
+  }
+  .table-controls button, .react-btn, .chat-send { min-width: 54px; }
+  .table-controls { gap: 10px; }
+  .handcard.selected {
+    box-shadow: 0 0 0 3px #f4cb78, 0 5px 12px #0008;
+  }
+  .chat-form input { font-size: 20px; }
+  @media (orientation: landscape) {
+    .chip-name { font-size: 22px; }
+    .chip-count, .chat-line { font-size: 15px; }
+    .turn-actions button { font-size: 20px; }
+  }
+}
