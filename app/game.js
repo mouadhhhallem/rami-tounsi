@@ -5,6 +5,7 @@
 
 import { TARGETS, FRICH_SECONDS, xMarks, orderMeldCards, canExtendMeld, scoreMeld } from '../engine/rami-engine.js';
 import TABLE_DESIGN from './table-design.js';
+import { pointInRects } from './drop-target.js';
 import {
   createMatch,
   beginRound,
@@ -375,6 +376,7 @@ function onlineMode() {
 
 // Menu + pause state.
 let menuView = 'home'; // 'home' | 'target' | 'help'
+let menuHelpPage = 0;
 let paused = false;
 let pauseHelp = false;
 let pauseSettings = false;
@@ -2674,6 +2676,8 @@ function onPointerDown(e) {
     if (!card) return;
     if (kind === 'hand') {
       cards = selected.has(card.id) ? G.hands[0].filter((c) => selected.has(c.id)) : [card];
+    } else if (kind === 'pending') {
+      cards = pendingGroups().find(group => group.some(c => c.id === card.id)) || [card];
     } else cards = [card];
   }
 
@@ -2744,6 +2748,30 @@ window.addEventListener('pointermove', (e) => {
   });
 });
 
+function overVisibleHand(x, y) {
+  const rects = [...stage.querySelectorAll('.handcard')].map(el => el.getBoundingClientRect());
+  return pointInRects(x, y, rects, 14);
+}
+
+function returnPendingCards(cards) {
+  const ids = new Set(cards.map(c => c.id));
+  const sources = new Map(cards.map(c => [c.id, cardSource(c.id)]));
+  pending = pending.filter(id => !ids.has(id));
+  for (const id of ids) {
+    pendingFrom.delete(id);
+    meldSlotHints.delete(id);
+    enterIds.add(id);
+    enterDelay.set(id, 0);
+    enterFrom.set(id, sources.get(id));
+  }
+  sound.deselect();
+  G.msg = 'Meld returned to your Kaf.';
+  render();
+  enterIds = new Set();
+  enterDelay = new Map();
+  enterFrom = new Map();
+}
+
 window.addEventListener('pointerup', (e) => {
   if (!drag || e.pointerId !== drag.pointerId) return;
   const d = drag;
@@ -2792,7 +2820,8 @@ window.addEventListener('pointerup', (e) => {
     if (d.kind === 'hand') {
       toggleSelect(d.card);
       refreshSelection();
-    } else render();
+    } else if (d.kind === 'pending') returnPendingCards(d.cards);
+    else render();
     return;
   }
 
@@ -2857,22 +2886,18 @@ window.addEventListener('pointerup', (e) => {
   }
 
   if (d.kind === 'pending') {
-    if (zname === 'hand') {
-      const src = cardSource(d.card.id);
-      pending = pending.filter((id) => id !== d.card.id);
-      enterIds.add(d.card.id);
-      enterDelay.set(d.card.id, 0);
-      enterFrom.set(d.card.id, src);
-      sound.deselect();
-      render();
-      enterIds = new Set();
-      enterDelay = new Map();
-      enterFrom = new Map();
+    if (overVisibleHand(e.clientX, e.clientY) || zname === 'hand') {
+      returnPendingCards(d.cards);
     } else if (zname === 'stage') {
-      hintMeldSlot(pendingGroups(), new Set([d.card.id]), Number(zone.dataset.slot));
+      hintMeldSlot(pendingGroups(), new Set(d.cards.map(c => c.id)), Number(zone.dataset.slot));
       render();
-    } else if (zname === 'meld') addCardsToMeld([d.card], +zone.dataset.meld);
+    } else if (zname === 'meld') addCardsToMeld(d.cards, +zone.dataset.meld);
     else if (zname === 'pile' || (zname === null && nearDeck(f))) {
+      if (d.cards.length > 1) {
+        toast('Return the meld to your Kaf to throw a single card.');
+        render();
+        return;
+      }
       pending = pending.filter((id) => id !== d.card.id);
       humanThrow(d.card, false, d.src, power);
     } else {
@@ -3198,7 +3223,7 @@ function meldslotsHTML() {
     const cards = items.map(item => {
       if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
       return `<div class="pending-group">${item.group.map((c, j) =>
-        `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
+        `<div class="c card3d${pendingFrom.has(c.id) ? ' stage-in' : ''}" data-drag="pending" data-id="${c.id}" role="button" tabindex="0" aria-label="Return ${escapeHTML(cardName(c))} meld to your Kaf" title="Drag or tap to return this meld to your Kaf" style="${j ? `margin-left:-${lap}px;` : ''}${cardStyle(c, w)}"></div>`
       ).join('')}</div>`;
     }).join('');
     return `<div class="zone man3a-slot ${items.length ? 'occupied' : ''}" data-zone="stage" data-slot="${slot}" aria-label="Man3a space ${slot + 1}">
@@ -3723,7 +3748,30 @@ function menuTargetHTML() {
     <p class="door-note">Every match is 1 player against Sinek, Am Salah and Khalti Zohra.</p>`;
 }
 
+function phoneHelpTopics() {
+  return HELP_ROWS.filter(([title]) => title !== 'Ser9a mode' || window.RAMI_DEVTOOLS === true)
+    .flatMap(([title, body]) => {
+      const chunks = [];
+      let part = '';
+      for (const word of body.split(' ')) {
+        if (part && part.length + word.length > 145) { chunks.push(part); part = ''; }
+        part += (part ? ' ' : '') + word;
+      }
+      if (part) chunks.push(part);
+      return chunks.map(text => [title, text]);
+    });
+}
+
 function menuHelpHTML() {
+  if (phoneMedia.matches) {
+    const rows = phoneHelpTopics();
+    const [title, body] = rows[menuHelpPage] || rows[0];
+    return `<button class="door-back" data-action="menu-home">Back</button>
+      <h2 id="menu-title">How to play.</h2>
+      <article class="phone-help-topic"><h3>${escapeHTML(title)}</h3><p>${escapeHTML(body)}</p></article>
+      <div class="phone-help-nav"><button class="m-btn ghost" data-action="help-prev" ${menuHelpPage === 0 ? 'disabled' : ''}>Previous</button>
+      <span>${menuHelpPage + 1} / ${rows.length}</span><button class="m-btn ghost" data-action="help-next" ${menuHelpPage >= rows.length - 1 ? 'disabled' : ''}>Next</button></div>`;
+  }
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
     <button class="door-back" data-action="menu-home">Back</button>
     <h2 id="menu-title">How to play.</h2>
@@ -5228,6 +5276,12 @@ document.addEventListener('click', (e) => {
   sound.unlock();
   music.userGesture();
   const a = el.dataset.action;
+  if (a === 'help-prev' || a === 'help-next') {
+    const count = phoneHelpTopics().length;
+    menuHelpPage = clamp(menuHelpPage + (a === 'help-next' ? 1 : -1), 0, count - 1);
+    render();
+    return;
+  }
   if (a === 'phone-fullscreen-help') { showPhoneFullscreenHelp(); return; }
   if (a === 'pick-mode' && !G && window.RAMI_DEVTOOLS === true) {
     SETTINGS.ser9a = el.dataset.mode === 'ser9a';
@@ -5494,6 +5548,7 @@ document.addEventListener('click', (e) => {
     return;
   }
   if (a === 'menu-help') {
+    menuHelpPage = 0;
     sound.click();
     menuView = 'help';
     focusAfterRenderSelector = '.door-back';
@@ -5579,6 +5634,13 @@ document.addEventListener('submit', (e) => {
 
 window.addEventListener('keydown', (e) => {
   if (G && !paused && (e.key === 'Enter' || e.key === ' ')) {
+    const staged = e.target?.closest?.('[data-drag="pending"]');
+    if (staged) {
+      e.preventDefault();
+      const group = pendingGroups().find(g => g.some(c => c.id === +staged.dataset.id));
+      if (group) returnPendingCards(group);
+      return;
+    }
     if (e.target?.closest?.('[data-drag="stock"]')) {
       e.preventDefault();
       if (G.ser9a) ser9aDeckSteal();

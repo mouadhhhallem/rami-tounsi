@@ -1,4 +1,5 @@
 /* Keep the same table and controls as desktop, with touch-friendly sizing. */
+.counter { pointer-events: none !important; }
 @media (pointer: coarse), (max-width: 600px) {
   html, body { overscroll-behavior: none; }
   .hero { -webkit-tap-highlight-color: transparent; }
@@ -35,3 +36,57 @@
 }
 #phone-fullscreen-help h2 { margin: 0; font-size: 24px; }
 #phone-fullscreen-help button { padding: 10px 20px; background: #a6e8ca; color: #10271e; border-radius: 9px; }
+
+/* Pre-game panels fit the phone viewport in either orientation. */
+@media (pointer: coarse), (max-width: 600px) {
+  body.menu-active .rotate { display: none !important; }
+  body.menu-active .menu-wrap {
+    position: absolute; inset: 0; width: 100%; height: 100%; overflow: hidden;
+    display: flex; justify-content: center; align-items: center;
+    padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+    gap: 0; touch-action: manipulation;
+  }
+  body.menu-active .menu-left { display: none; }
+  body.menu-active .menu-right { width: min(720px, 100%); min-height: 0; max-height: 100%; }
+  body.menu-active .door-panel {
+    width: 100%; min-height: 0; max-height: 100%; padding: clamp(12px, 3vw, 22px);
+    border-radius: 20px; translate: none !important; scale: none !important; rotate: none !important;
+  }
+  body.menu-active .door-brand-logo, body.menu-active .door-star,
+  body.menu-active .door-ar, body.menu-active .door-lede, body.menu-active .mode-note,
+  body.menu-active .door-note, body.menu-active .phone-install-note { display: none; }
+  body.menu-active .door-panel h2 { font-size: clamp(22px, 5vw, 34px); line-height: 1.15; margin: 0; }
+  body.menu-active .door-actions { margin-top: 12px; gap: 7px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  body.menu-active .door-actions > .online,
+  body.menu-active .door-actions > [data-action="menu-target"] { grid-column: auto; }
+  body.menu-active .door-actions > .brass { grid-column: 1 / -1; }
+  body.menu-active .door-actions > [data-action="audio-panel"] { grid-column: 1 / -1; }
+  body.menu-active .door-mini { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  body.menu-active .door-panel .m-btn { min-height: 42px; padding: 8px; font-size: 14px; }
+  body.menu-active .door-link { display: inline-block; margin: 8px 12px 0 0; font-size: 12px; }
+  body.menu-active .door-back { margin-bottom: 7px; min-height: 36px; }
+  body.menu-active .door-panel .targets { margin-top: 10px; gap: 8px; }
+  body.menu-active .target-btn { min-height: 54px; padding: 8px; }
+  body.menu-active .target-btn .tb-cards { display: none; }
+  body.menu-active .door-panel .settings { margin-top: 8px; gap: 8px; }
+  body.menu-active .settings .set-hint, body.menu-active .settings .set-note { display: none; }
+  body.menu-active .set-row { padding: 8px 10px; }
+  body.menu-active .online-form { margin-top: 10px; gap: 8px; }
+  body.menu-active .online-field input { font-size: 16px; }
+  .phone-help-topic { margin: 10px 0; padding: 10px 12px; border: 1px solid #b99b6060; border-radius: 12px; }
+  .phone-help-topic h3 { margin: 0 0 4px; font-size: 16px; color: #f2cd83; }
+  .phone-help-topic p { margin: 0; font-size: 14px; line-height: 1.35; }
+  .phone-help-nav { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+}
+@media (orientation: landscape) and (max-height: 520px) and (pointer: coarse) {
+  body.menu-active .door-actions { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  body.menu-active .door-actions > .brass,
+  body.menu-active .door-actions > [data-action="audio-panel"],
+  body.menu-active .door-mini { grid-column: auto; }
+  body.menu-active .door-panel { padding: 10px 16px; }
+  body.menu-active .door-panel .m-btn { min-height: 38px; padding: 5px 8px; }
+  body.menu-active .door-mini { grid-column: span 2; }
+  body.menu-active .door-panel .settings { display: grid; grid-template-columns: 1fr 1fr; }
+  body.menu-active .phone-help-topic { margin: 5px 0; padding: 6px 10px; }
+}

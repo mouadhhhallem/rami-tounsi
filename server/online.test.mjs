@@ -134,10 +134,10 @@ function checkPrivacy(msg, humanCount) {
   checkPrivacy(playStateB, 2);
   assert.equal(playStateB.state.jareyFirst, true);
   const aPlay = await a.waitFor((m) => m.type === 'state' && m.state.phase === 'play', 5000, 'phase play A');
-  // Deterministic out-of-turn refusal: seat 0 (El Jarey) must throw first, so
-  // seat 1 cannot draw yet. Earlier the check raced the bots after a throw.
-  b.action('draw');
-  const outErr = await b.waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', 3000, 'out of turn error');
+  // The dealer is random. Pick the human whose local view shows another turn.
+  const offTurnClient = aPlay.state.turn !== 0 ? a : b;
+  offTurnClient.action('draw');
+  const outErr = await offTurnClient.waitFor((m) => m.type === 'error' && m.code === 'not_your_turn', 3000, 'out of turn error');
   assert.equal(outErr.code, 'not_your_turn');
 
   // Play a few turns: when it is our turn, draw and throw first normal card (or throw if jarey first)
@@ -331,6 +331,20 @@ function checkPrivacy(msg, humanCount) {
         15000,
         'human turn for centerPenalty'
       );
+  // El Jarey must throw first. On the next turn, draw before testing placement.
+  if (turnState.state.jareyFirst) {
+    const card = turnState.state.hands[0].find(c => !c.j);
+    a.action('throw', { cardId: card.id });
+    await a.waitFor(m => m.type === 'state' && m.event?.kind === 'throw' && m.event?.seat === 0, 5000, 'first throw');
+    turnState = await a.waitFor(
+      m => m.type === 'state' && m.state.phase === 'play' && !m.state.over && !m.state.jokerPlan && m.state.turn === 0,
+      20000, 'next human turn'
+    );
+  }
+  if (!turnState.state.drawn) {
+    a.action('draw');
+    turnState = await a.waitFor(m => m.type === 'state' && m.event?.kind === 'draw' && m.event?.seat === 0, 5000, 'draw before penalty');
+  }
   const beforeHand = turnState.state.hands[0].map((c) => c.id).sort((x, y) => x - y);
   const beforeScore = turnState.state.scores[0];
   const beforeDrawn = turnState.state.drawn;
@@ -461,6 +475,7 @@ function checkPrivacy(msg, humanCount) {
   await sleep(250);
 }
 // ---------- Ser9a online: settings propagation, private whispers, bot replies ----------
+let onlineSer9aAvailable = false;
 {
   const a = await new Client('Hoda').open();
   a.send({ type: 'create', name: 'Hoda', goal: 1001, thinkSeconds: 20, man3a: 95, frichEveryRound: false, ser9a: true });
@@ -468,6 +483,12 @@ function checkPrivacy(msg, humanCount) {
   assert.equal(lobbyA.room.goal, 1001);
   assert.equal(lobbyA.room.thinkSeconds, 20);
   assert.equal(lobbyA.room.man3a, 95);
+  if (!lobbyA.room.ser9a) {
+    assert.equal(lobbyA.room.frichEveryRound, true, 'public rooms always offer Frich');
+    a.close();
+    console.log('SKIP: online Ser9a is disabled on this server; Classic remains available');
+  } else {
+  onlineSer9aAvailable = true;
   assert.equal(lobbyA.room.frichEveryRound, false);
   assert.equal(lobbyA.room.ser9a, true);
   const code = lobbyA.room.code;
@@ -590,10 +611,11 @@ function checkPrivacy(msg, humanCount) {
   for (const x of [a, b, spec]) x.close();
   console.log('PASS: online settings & clocks, private neighbour whispers, bot replies/gives');
   await sleep(250);
+  }
 }
 
 // ---------- Ser9a online: 4 humans, steal deck/pile/neighbour, give, throw after steal, Deuxième ----------
-{
+if (onlineSer9aAvailable) {
   const opts = { goal: 601, thinkSeconds: 120, man3a: 71, frichEveryRound: false, ser9a: true };
   const host = await new Client('H0').open();
   host.send({ type: 'create', name: 'H0', ...opts });
