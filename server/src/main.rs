@@ -545,12 +545,9 @@ fn apply_room_settings(room: &mut Room, v: &Value) {
     if let Some(x) = v.get("man3a").or_else(|| v.get("initialNeed")) {
         room.initial_need = valid_initial_need(Some(x));
     }
-    if let Some(x) = v.get("frichEveryRound").and_then(|x| x.as_bool()) {
-        room.frich_every_round = x;
-    }
-    if let Some(x) = v.get("ser9a").and_then(|x| x.as_bool()) {
-        room.ser9a = x;
-    }
+    // Public rooms always use Classic Rami and offer Frich each round.
+    room.frich_every_round = true;
+    room.ser9a = false;
 }
 
 fn room_settings(room: &Room) -> MatchSettings {
@@ -2411,4 +2408,18 @@ async fn main() {
     println!("Dar Rami online server on http://127.0.0.1:{port} (WebSocket: /ws)");
     println!("Serving files from {}", static_dir().display());
     axum::serve(listener, app).await.unwrap();
+}
+
+#[cfg(test)]
+mod public_settings_tests {
+    use super::*;
+
+    #[test]
+    fn public_rooms_keep_frich_and_disable_ser9a() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut room = Room::new("TEST".into(), "token".into(), "Host".into(), tx, 1);
+        apply_room_settings(&mut room, &json!({"ser9a": true, "frichEveryRound": false}));
+        assert!(!room.ser9a);
+        assert!(room.frich_every_round);
+    }
 }

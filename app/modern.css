@@ -168,14 +168,6 @@
 .meld-rail-scroll, .meldzone .meld-list {
   scrollbar-width: thin; scrollbar-color: #987d58 transparent;
 }
-.selection-actions {
-  position: absolute; right: 16px; top: 306px; z-index: 32;
-  display: flex; gap: 6px;
-}
-.selection-actions button {
-  border: 1px solid rgba(140, 222, 192, .5); border-radius: 9px;
-  padding: 9px 12px; background: #19382f; color: #e9fff5; font-weight: 700;
-}
 
 /* Hidden hands sit beside each player's name. */
 .opponent-hand { position: absolute; width: 240px; height: 108px; z-index: 12; pointer-events: none; }
@@ -260,3 +252,24 @@
 @media (prefers-reduced-motion: reduce) {
   .man3a-slot .card3d { animation: none !important; }
 }
+
+/* Printed card backs, with a narrow ivory border. */
+.back3d, .deck-stack, .fan-card:not(.card-face), .tb-cards {
+  background-size: 100% 100%;
+  background-repeat: no-repeat;
+  border: 2px solid #f7f3e8;
+  background-clip: padding-box;
+}
+.opponent-fan .back3d:nth-child(even), .back3d.fly.blue-back {
+  background-image: url("../assets/reference/card-back-blue.png");
+}
+.deck-stack { width: 78px; height: 134px; }
+.timer { gap: 7px; padding: 5px 10px; }
+.timer-ringwrap { width: 32px; height: 32px; }
+.timer-num { font-size: 23px; line-height: 1; }
+.timer-foot { display: none; }
+.timer-ring { transition: stroke-dashoffset 1s linear, stroke .25s ease; }
+@media (prefers-reduced-motion: reduce) { .timer-ring { transition: none; } }
+.timer { min-width: 142px; height: 44px; }
+.timer svg { width: 32px; height: 32px; }
+.timer.hurry { animation: none; }

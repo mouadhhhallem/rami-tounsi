@@ -51,3 +51,28 @@ body { background: #0b211b; }
   .arch-wall, .arch-frame, .arch-scene { border-radius: 20px; }
   .hero-actions .btn { white-space: normal; }
 }
+
+/* The café interior frames the table invitation. */
+.hero {
+  isolation: isolate;
+  background:
+    linear-gradient(90deg, #091b16 0%, rgba(9, 27, 22, .95) 34%, rgba(12, 31, 24, .65) 68%, rgba(9, 23, 18, .78) 100%),
+    linear-gradient(0deg, #0b211b 0%, transparent 38%),
+    url("./assets/Ornate Tunisian Café Game Table.png") center 48% / cover;
+}
+.hero::before { opacity: .055; }
+.hero-sky { opacity: .45; }
+.hero-glow-a { background: radial-gradient(circle, rgba(232, 177, 86, .18), transparent 68%); }
+.hero-kicker { border-color: rgba(225, 191, 132, .3); color: #f0d8a7; }
+.hero-accent { color: #ebce91; }
+.hero h1 { letter-spacing: -.06em; }
+.arch-wall { box-shadow: 0 30px 75px #0008, inset 0 0 0 2px #c99856; }
+.arch-frame { background: linear-gradient(160deg, #f0d39b, #a87132 65%, #66421d); }
+.modes .mode-grid { grid-template-columns: minmax(0, 1fr); }
+.modes .mode-classic { background: linear-gradient(120deg, #214638, #122b23); }
+.modes .mode-features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+.btn-brass { background: #e9cb8b; border-color: #e9cb8b; color: #28200f; }
+@media (max-width: 680px) {
+  .hero { background-position: 60% center; }
+  .modes .mode-features { grid-template-columns: 1fr; }
+}

@@ -15,7 +15,7 @@ try {
   if (localStorage.getItem('rami-sound') === '0') enabled = false;
 } catch {}
 
-const MASTER_LEVEL = 0.86;
+const MASTER_LEVEL = 0.66;
 
 export function unlock() {
   try {
@@ -34,9 +34,9 @@ export function unlock() {
       master.connect(comp);
       comp.connect(ctx.destination);
       reverb = ctx.createConvolver();
-      reverb.buffer = makeImpulse(1.7, 2.8);
+      reverb.buffer = makeImpulse(0.65, 2.8);
       const wet = ctx.createGain();
-      wet.gain.value = 0.46;
+      wet.gain.value = 0.22;
       reverb.connect(wet);
       wet.connect(master);
     }
@@ -51,7 +51,7 @@ function makeImpulse(dur, decay) {
     const d = buf.getChannelData(ch);
     for (let i = 0; i < len; i++) {
       const t = i / len;
-      d[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, decay) * (i < 500 ? i / 500 : 1);
+      d[i] = (Math.random() * 2 - 1) * (1 - t) * (1 - t) * (1 - t) * (i < 500 ? i / 500 : 1);
     }
   }
   return buf;
@@ -86,6 +86,7 @@ function bus(pan = 0, send = 0.12, vol = 1) {
     tail.connect(s);
     s.connect(reverb);
   }
+  setTimeout(() => { try { g.disconnect(); if (tail !== g) tail.disconnect(); } catch {} }, 7000);
   return g;
 }
 
@@ -118,6 +119,7 @@ function tone(b, { f, f2 = f, type = 'sine', at = 0, dur = 0.25, a = 0.004, gain
   g.connect(b);
   o.start(t0);
   o.stop(t0 + a + dur + 0.08);
+  o.onended = () => { o.disconnect(); g.disconnect(); };
 }
 
 function noise(b, { at = 0, dur = 0.1, gain = 0.12, type = 'bandpass', f = 1200, f2 = null, q = 1, a = 0.003 }) {
@@ -139,6 +141,7 @@ function noise(b, { at = 0, dur = 0.1, gain = 0.12, type = 'bandpass', f = 1200,
   const off = Math.random() * 0.04;
   src.start(t0, off);
   src.stop(t0 + dur + 0.06);
+  src.onended = () => { src.disconnect(); flt.disconnect(); g.disconnect(); };
 }
 
 // A small wooden/felt thump for cards landing.
@@ -211,9 +214,9 @@ const drop = play((pan = 0) => {
 const playCard = play((pan = 0) => {
   // crisp felt slide + woody snap down
   const b = bus(pan, 0.14);
-  noise(b, { dur: 0.14, gain: 0.085, type: 'bandpass', f: 2700, f2: 680, q: 0.95, a: 0.008 });
-  noise(b, { at: 0.125, dur: 0.048, gain: 0.055, type: 'highpass', f: 2100, q: 0.75, a: 0.001 });
-  thump(b, 0.125, 0.16, 158);
+  noise(b, { dur: 0.085, gain: 0.07, type: 'bandpass', f: 2400, f2: 650, q: 0.8, a: 0.004 });
+  noise(b, { at: 0.078, dur: 0.048, gain: 0.055, type: 'highpass', f: 2100, q: 0.75, a: 0.001 });
+  thump(b, 0.078, 0.11, 145);
 });
 
 const drawCard = play((pan = 0.3) => {
@@ -245,7 +248,7 @@ const deselect = play(() => {
 
 const tick = play((urgent = false) => {
   const b = bus(0, 0.05);
-  tone(b, { f: urgent ? 1620 : 1200, f2: urgent ? 1220 : 920, dur: 0.045, gain: urgent ? 0.085 : 0.05, a: 0.001, type: 'triangle' });
+  tone(b, { f: urgent ? 1620 : 1200, f2: urgent ? 1220 : 920, dur: 0.045, gain: urgent ? 0.045 : 0.025, a: 0.001, type: 'triangle' });
   noise(b, { dur: 0.018, gain: 0.03, type: 'highpass', f: 2700, q: 0.6, a: 0.001 });
 });
 

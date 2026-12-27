@@ -136,7 +136,7 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
       <div data-page="rules" hidden>
         <section><h3>Local match settings</h3><p class="sub">Saved for the next local match. Restart to apply mode and opening settings.</p>
           <label>Ser9a mode <input type="checkbox" id="ser9a"></label>
-          <label>Frich vote <input type="checkbox" id="frich"></label>
+          <label>Frich every round <input type="checkbox" id="frich" checked disabled></label>
           <label>Turn seconds <input type="number" id="think" min="10" max="120" step="5"></label>
           <label>Opening score <input type="number" id="man3a" min="30" max="150"></label>
           <label>Match target <select id="target"></select></label>
@@ -355,7 +355,7 @@ function saveRules() {
   $('rule-status').textContent = ok ? 'Settings saved for the next local match.' : 'Local rules are unavailable here.';
   if (!ok) syncRules();
 }
-for (const id of ['ser9a', 'frich', 'think', 'man3a']) $(id).onchange = saveRules;
+for (const id of ['ser9a', 'think', 'man3a']) $(id).onchange = saveRules;
 $('seat').onchange = () => { $('score').value = api()?.G?.scores?.[+$('seat').value] || 0; };
 $('restart').onclick = () => {
   const ok = api()?.devAction('restart', +$('target').value);

@@ -179,7 +179,7 @@ a{color:inherit}
 
 .fan-card{
   position:absolute;z-index:25;border-radius:5px;
-  background:url(../assets/reference/card-back-bondin.webp) center/cover;
+  background:url(../assets/reference/card-back-red.png) center/cover;
   transform-origin:50% 0;
   box-shadow:0 2px 5px rgba(0,0,0,.55),inset 0 0 0 1px rgba(255,255,255,.22);
 }
@@ -386,7 +386,7 @@ a{color:inherit}
 
 .deck-stack{
   position:absolute;left:calc(var(--fw) - 123px);top:calc(var(--fh) - 303px);width:82px;height:141px;z-index:42;border-radius:9px;
-  background:url(../assets/reference/card-back-bondin.webp) center/cover;
+  background:url(../assets/reference/card-back-red.png) center/cover;
   border:1px solid rgba(20,8,4,.85);cursor:grab;pointer-events:auto;touch-action:none;
   transform:rotate(-4deg);
   box-shadow:
@@ -515,7 +515,7 @@ a{color:inherit}
 
 .fly{position:absolute;left:0;top:0;pointer-events:none;will-change:transform;border-radius:6px;opacity:0}
 .back3d{
-  background:url(../assets/reference/card-back-bondin.webp) center/cover;border-radius:7px;
+  background:url(../assets/reference/card-back-red.png) center/cover;border-radius:7px;
   box-shadow:inset 0 1px 0 rgba(255,255,255,.4),0 0 0 1px rgba(24,8,4,.7),0 2px 3px rgba(0,0,0,.45),0 10px 18px rgba(0,0,0,.5);
 }
 
@@ -718,7 +718,7 @@ a{color:inherit}
 .target-btn:active{transform:translateY(2px)}
 .tb-cards{
   display:block;width:38px;height:65px;border-radius:5px;margin-bottom:5px;transform:rotate(-7deg);
-  background:url(../assets/reference/card-back-bondin.webp) center/cover;
+  background:url(../assets/reference/card-back-red.png) center/cover;
   box-shadow:0 0 0 1px rgba(20,8,4,.7),0 2px 0 #d9d2bf,0 8px 14px rgba(0,0,0,.55);
   transition:transform .18s var(--ease);
 }

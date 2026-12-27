@@ -74,8 +74,8 @@ function loadSettings() {
       return {
         thinkSeconds: clampInt(raw.thinkSeconds, 10, 120, DEFAULT_SETTINGS.thinkSeconds),
         man3a: clampInt(raw.man3a, 30, 150, DEFAULT_SETTINGS.man3a),
-        frichEveryRound: raw.frichEveryRound !== false,
-        ser9a: raw.ser9a === true,
+        frichEveryRound: true,
+        ser9a: window.RAMI_DEVTOOLS === true && localStorage.getItem('rami:dev-ser9a') === '1',
       };
     }
   } catch {}
@@ -86,7 +86,8 @@ const SETTINGS = loadSettings();
 
 function saveSettings() {
   try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(SETTINGS));
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...SETTINGS, ser9a: false }));
+    if (window.RAMI_DEVTOOLS === true) localStorage.setItem('rami:dev-ser9a', SETTINGS.ser9a ? '1' : '0');
   } catch {}
 }
 
@@ -97,7 +98,7 @@ function turnSeconds() {
 const DESIGN_W = 1440;
 const DESIGN_H = 900;
 const CARD_R = 1.72; // height / width of every card
-const W_HAND = 92;
+const W_HAND = 88;
 const W_MELD = 92;
 const W_PILE = 80;
 const W_PEND = W_HAND;
@@ -449,14 +450,14 @@ function startTicker() {
 function tickSound(left) {
   if (left === lastTickSec) return;
   lastTickSec = left;
-  if (left <= 5 && left > 0) sound.tick(left <= 3);
+  if (G && (G.turn === 0 || G.phase === 'frich') && left <= 5 && left > 0) sound.tick(left <= 3);
 }
 
 function paintClock(left) {
   const total = G && G.timerTotal ? G.timerTotal : TURN_SECONDS;
   const frac = Math.max(0, Math.min(1, left / total));
   const num = document.getElementById('clock-num');
-  if (num) num.innerHTML = `${Math.max(0, left)}<small>s</small>`;
+  if (num && num.dataset.seconds !== String(left)) { num.textContent = Math.max(0, left) + "s"; num.dataset.seconds = String(left); }
   const ring = document.getElementById('clock-ring');
   if (ring) ring.style.strokeDashoffset = (RING_C * (1 - frac)).toFixed(1);
   const panel = document.getElementById('clock-panel');
@@ -660,9 +661,10 @@ function makeFlyFace(card, w) {
   return el;
 }
 
+let backFlight = 0;
 function makeFlyBack(w) {
   const el = document.createElement('div');
-  el.className = 'back3d fly';
+  el.className = 'back3d fly' + (++backFlight % 2 ? ' blue-back' : '');
   el.style.width = w + 'px';
   el.style.height = (w * CARD_R).toFixed(1) + 'px';
   return el;
@@ -716,6 +718,13 @@ function fly(el, from, to, { rot0 = 0, rot1 = 0, arc = 60, dur = 340, scale0 = 1
   } catch {
     end();
   }
+}
+
+function refreshPileCards() {
+  const pile = stage.querySelector('.center-pile');
+  if (!pile || !G) return;
+  pile.querySelectorAll('.pilebase, .pilecard').forEach(el => el.remove());
+  pile.insertAdjacentHTML('beforeend', pileHTML());
 }
 
 function seatPos(p) {
@@ -831,15 +840,17 @@ function animThrow(p, card, from, power = 1) {
   const el = makeFlyFace(card, w);
   sound.play(panFor(p));
   const fast = clamp(power, 0.55, 1.9);
-  fly(el, from, { x: PILE.x + sc.dx, y: PILE.y + sc.dy }, {
+  const rect = stage.querySelector('.center-pile')?.getBoundingClientRect();
+  const center = rect ? toFrame(rect.left + rect.width / 2, rect.top + rect.height / 2) : PILE;
+  fly(el, from, { x: center.x + sc.dx, y: center.y + sc.dy }, {
     rot0: rnd(-26, 26),
     rot1: sc.rot,
     arc: (p === 0 ? 76 : 52) * fast,
-    dur: Math.round(360 / fast),
+    dur: Math.round(235 / fast),
     done: () => {
       if (!G || G.hidePile !== card.id) return;
       G.hidePile = null;
-      if (!drag) render();
+      refreshPileCards();
     },
   });
 }
@@ -1509,10 +1520,6 @@ function refreshSelection() {
   });
   const counter = stage.querySelector('.counter');
   if (counter) counter.outerHTML = counterHTML();
-  const actions = stage.querySelector('.selection-actions');
-  if (actions) actions.remove();
-  const hand = stage.querySelector('.zone.hand');
-  if (hand) hand.insertAdjacentHTML('beforebegin', selectionActionsHTML());
 }
 
 function afterStage(res) {
@@ -3364,7 +3371,7 @@ function frichHTML() {
     <div class="pop-card">
       <h2>Frich?</h2>
       <p>All 4 players see their cards. Vote frich to cancel the deal. One “no” means the round is played. Frich is asked again in every round.</p>
-      <p>Time: <b id="frich-count">${clockLeft()}</b> s · ${onlineMode() ? 'Every human seat votes; the house seats roll when all have voted.' : 'You are El Jarey this deal.'}</p>
+      <p>Time: <b id="frich-count">${clockLeft()}</b> s · ${onlineMode() ? 'Every human seat votes; the house seats roll when all have voted.' : `${NAMES[G.dealer]} is El Jarey this deal.`}</p>
       <div class="cards">${G.hands[0]
         .map((c) => `<div class="c card3d" style="${cardStyle(c, 40)}"></div>`)
         .join('')}</div>
@@ -3451,24 +3458,6 @@ function ser9aBadgeHTML(myMax) {
     <b>Ser9a</b>
     <span class="ser9a-badge-line">${myMax} max · ${escapeHTML(state)}</span>
     <span class="ser9a-badge-line ser9a-why">${escapeHTML(st.why)}</span>
-  </div>`;
-}
-
-// Visible controls provide an alternative to dragging the deck and pile.
-function selectionActionsHTML() {
-  if (G.phase !== 'play' || G.over || G.showResult || G.jokerPlan || paused ||
-      !humanTurnReady()) return '';
-  const cards = G.hands[0].filter(c => selected.has(c.id));
-  const needsDraw = !G.jareyFirst && !G.drawn && !G.farchaLaid &&
-    !(G.ser9a && G.hands[0].length >= ser9aMaxFor(0)) &&
-    (stockLeft() > 0 || G.pile.length > 0);
-  if (!needsDraw && !cards.length && !pending.length) return '';
-  return `<div class="selection-actions" aria-label="Selected cards">
-    ${needsDraw ? `<button data-action="stage-draw">${G.ser9a ? 'Steal from deck' : 'Draw card'}</button>` : ''}
-    ${pending.length ? '<button data-action="stage-return">Return melds</button>' : ''}
-    ${cards.length >= 3 || (cards.length && G.farchaOption) ? '<button data-action="turn-lay">Lay selected</button>' : ''}
-    ${cards.length === 1 ? '<button data-action="turn-throw">Throw</button>' : ''}
-    ${cards.length ? '<button data-action="clear-selection">Clear</button>' : ''}
   </div>`;
 }
 
@@ -3588,7 +3577,6 @@ function gameHTML() {
     ${meldslotsHTML()}
     ${counterHTML()}
     ${G.ser9a ? ser9aBadgeHTML(myMax) : ''}
-    ${selectionActionsHTML()}
     <div class="zone hand" data-zone="hand"></div>
     ${handHTML()}
     <div class="deck-stack ${(G.ser9a ? !ser9aStealStatus().ok : deckDisabled) ? 'is-disabled' : ''} ${G.deal && G.deal.done === 0 ? 'shuffling' : ''} ${stockLeft() <= 0 && G.pile.length && !G.deal ? 'refill' : ''}" role="button" tabindex="0" aria-label="Draw from deck" data-drag="stock" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : !myTurn && G.phase === 'play' ? 'Wait for your turn' : 'The deck — drag to your hand'}"></div>
@@ -3616,7 +3604,7 @@ const HELP_ROWS = [
   ],
   [
     'Draw to 15 first',
-    'On an ordinary turn you draw before throwing, laying melds or closing with Farcha, so you play from 15 cards (El Jarey throws first without drawing). Take the latest thrown card instead only when it lets you open Man3a or close Farcha. In Ser9a, a full 18/19-card hand plays without drawing and an own-turn steal counts as the draw.',
+    'On an ordinary turn you draw before throwing, laying melds or closing with Farcha, so you play from 15 cards (El Jarey throws first without drawing). Take the latest thrown card instead only when it lets you open Man3a or close Farcha. ',
   ],
   [
     'Melds and Jokers',
@@ -3648,12 +3636,12 @@ const HELP_ROWS = [
   ],
   [
     'Ser9a mode',
-    'Turn Ser9a on in Settings or in an online room before the deal. Max hand is 18 (normal) / 19 (El Jarey). You throw only on your own turn — a steal never lets you throw out of turn. On your turn you may steal the deck, the thrown pile or a neighbour card instead of drawing (once, and not before El Jarey throws first), then lay, throw or close Farcha right away. Out of turn you get one steal per round. Use the chat dock (Table or Direct, no /name) to chat privately with your right or left neighbour and ask for a card: they can show it in the air — take it or send it back. Small chat and Give All stay private to the two players. Kick is for bot games only and needs one click.',
+    'Enable Ser9a in local Dev tools before the deal. Max hand is 18 (normal) / 19 (El Jarey). You throw only on your own turn — a steal never lets you throw out of turn. On your turn you may steal the deck, the thrown pile or a neighbour card instead of drawing (once, and not before El Jarey throws first), then lay, throw or close Farcha right away. Out of turn you get one steal per round. Use the chat dock (Table or Direct, no /name) to chat privately with your right or left neighbour and ask for a card: they can show it in the air — take it or send it back. Small chat and Give All stay private to the two players. Kick is for bot games only and needs one click.',
   ],
 ];
 
 function helpListHTML() {
-  return `<ul class="help-list">${HELP_ROWS.map(
+  return `<ul class="help-list">${HELP_ROWS.filter(([title]) => title !== "Ser9a mode" || window.RAMI_DEVTOOLS === true).map(
     ([title, body]) => `<li><h3>${title}</h3><p>${body}</p></li>`
   ).join('')}</ul>`;
 }
@@ -3664,11 +3652,7 @@ function menuHomeHTML() {
     <p class="door-ar" lang="ar" dir="rtl">أهلاً وسهلاً</p>
     <h2 id="menu-title">Choose your table.</h2>
     <p class="door-lede">Four seats, 108 cards and a lantern-lit room in Sidi Bou Said. Open a private table and send the link to friends, or sit down with the house regulars.</p>
-    <div class="mode-picker" role="group" aria-label="Game mode">
-      <button data-action="pick-mode" data-mode="classic" aria-pressed="${!SETTINGS.ser9a}"><b>Classic</b><small>Traditional play</small></button>
-      <button data-action="pick-mode" data-mode="ser9a" aria-pressed="${SETTINGS.ser9a}"><b>Ser9a</b><small>Steals &amp; whispers</small></button>
-    </div>
-    <p class="mode-note">Mode applies to local games. Set online rules in the room lobby.</p>
+    <p class="mode-note">Classic Rami · Four seats · Frich every round</p>
     <div class="door-actions">
       <button class="m-btn brass" data-action="online-create">Open an online table</button>
       <button class="m-btn online" data-action="online-join">Join with a room code</button>
@@ -3726,8 +3710,7 @@ function settingsHTML(onlineHost = false) {
       <input class="set-slider" type="range" min="30" max="150" step="1" value="${need}" data-setting="man3a" style="--fill:${fill(need, 30, 150)}" aria-label="Man3a opening score">
       <p class="set-hint">Score needed for the first Man3a. Every next Man3a is that value + 1. Drag the slider or scroll it with the mouse wheel.</p>
     </div>
-    ${toggle('frichEveryRound', 'Frich vote every round', 'All four “yes” cancels the deal in every round. Turn off to start every deal straight away.', SETTINGS.frichEveryRound)}
-    ${toggle('ser9a', 'Ser9a stealing mode', 'Hand limit 18 (normal) / 19 (Jarey), private neighbour chat with card asks & Give All, and one-click Vote-to-Kick in bot games.', SETTINGS.ser9a)}
+    <p class="set-hint">Frich is offered at the start of every round.</p>
     <p class="set-note">${onlineHost ? 'Changes update this online room for everyone before the deal.' : 'Changes apply to the next local match (you against Sinek, Am Salah and Khalti Zohra). Online tables use the room settings set by the host.'}</p>
   </div>`;
 }
@@ -3736,7 +3719,7 @@ function menuSettingsHTML() {
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
     <button class="door-back" data-action="menu-home">Back</button>
     <h2 id="menu-title">Settings.</h2>
-    <p class="door-lede">Shape the table: the clock, the opening Man3a, the frich vote and the Ser9a stealing mode.</p>
+    <p class="door-lede">Set the turn clock and opening Man3a score for your next table.</p>
     ${settingsHTML()}`;
 }
 
@@ -3846,7 +3829,7 @@ function waitingPanelHTML() {
       <button class="m-btn brass" data-action="online-start">Start the match</button>
       <p class="door-note">${humans >= 4 ? 'Four seats full — every seat plays.' : 'Empty seats are taken by the house bots (Sinek, Am Salah, Khalti Zohra) when you start.'}</p>`;
   } else {
-    const roomNote = `Target ${r.goal} · Man3a ${r.man3a ?? 71} · ${r.thinkSeconds ?? 45}s turns${r.frichEveryRound === false ? ' · No frich vote' : ' · Frich every round'}${r.ser9a ? ' · Ser9a stealing mode' : ''}`;
+    const roomNote = `Target ${r.goal} · Man3a ${r.man3a ?? 71} · ${r.thinkSeconds ?? 45}s turns · Frich every round`;
     actions = `<p class="door-note">You are seated. Waiting for the host to start the match — ${escapeHTML(roomNote)}.</p>`;
   }
   return `<svg class="door-star" aria-hidden="true"><use href="#star8"/></svg>
@@ -4408,8 +4391,8 @@ function onlineSettingsPayload(goalOverride) {
     goal: goalOverride || r.goal || TARGETS[0],
     thinkSeconds: SETTINGS.thinkSeconds,
     man3a: SETTINGS.man3a,
-    frichEveryRound: SETTINGS.frichEveryRound,
-    ser9a: SETTINGS.ser9a,
+    frichEveryRound: true,
+    ser9a: false,
   };
 }
 
@@ -4417,8 +4400,8 @@ function adoptRoomSettings(r) {
   if (!r) return;
   if (typeof r.thinkSeconds === 'number') SETTINGS.thinkSeconds = clampInt(r.thinkSeconds, 10, 120, DEFAULT_SETTINGS.thinkSeconds);
   if (typeof r.man3a === 'number') SETTINGS.man3a = clampInt(r.man3a, 30, 150, DEFAULT_SETTINGS.man3a);
-  if (typeof r.frichEveryRound === 'boolean') SETTINGS.frichEveryRound = r.frichEveryRound;
-  if (typeof r.ser9a === 'boolean') SETTINGS.ser9a = r.ser9a;
+  SETTINGS.frichEveryRound = true;
+  SETTINGS.ser9a = false;
   saveSettings();
 }
 
@@ -4977,7 +4960,7 @@ function adoptOnlineState(msg) {
       if (G === s && s.hidePile === hidePileId) {
         s.hidePile = null;
         s.landPile = true;
-        render();
+        refreshPileCards();
       }
     }, 370);
   }
@@ -5202,32 +5185,12 @@ document.addEventListener('click', (e) => {
   sound.unlock();
   music.userGesture();
   const a = el.dataset.action;
-  if (a === 'clear-selection') {
-    selected.clear();
-    refreshSelection();
-    return;
-  }
-  if (G && a === 'stage-draw') return G.ser9a ? ser9aDeckSteal() : humanDraw();
-  if (G && a === 'stage-return') {
-    pending = [];
-    pendingFrom.clear();
-    render();
-    return;
-  }
-  if (a === 'pick-mode' && !G) {
+  if (a === 'pick-mode' && !G && window.RAMI_DEVTOOLS === true) {
     SETTINGS.ser9a = el.dataset.mode === 'ser9a';
     saveSettings();
     sound.click();
     focusAfterRenderSelector = `[data-action="pick-mode"][data-mode="${el.dataset.mode}"]`;
     render();
-    return;
-  }
-  if (G && a.startsWith('turn-')) {
-    const cards = G.hands[0].filter(c => selected.has(c.id));
-    if (a === 'turn-stock') return G.ser9a ? ser9aDeckSteal() : humanDraw();
-    if (a === 'turn-pile') return takeLatestCard();
-    if (a === 'turn-lay' && humanTurnReady() && (cards.length >= 3 || (cards.length && G.farchaOption))) return stageCards(cards);
-    if (a === 'turn-throw' && humanTurnReady() && cards.length === 1) return humanThrow(cards[0]);
     return;
   }
   if (a === 'fullscreen') {
@@ -5820,8 +5783,8 @@ if (window.RAMI_DEVTOOLS === true) window.__rami = {
     if (onlineMode()) return false;
     if ('thinkSeconds' in values) SETTINGS.thinkSeconds = clampInt(values.thinkSeconds, 10, 120, 45);
     if ('man3a' in values) SETTINGS.man3a = clampInt(values.man3a, 30, 150, 71);
-    if (typeof values.ser9a === 'boolean') SETTINGS.ser9a = values.ser9a;
-    if (typeof values.frichEveryRound === 'boolean') SETTINGS.frichEveryRound = values.frichEveryRound;
+    if (typeof values.ser9a === 'boolean' && window.RAMI_DEVTOOLS === true) SETTINGS.ser9a = values.ser9a;
+    SETTINGS.frichEveryRound = true;
     saveSettings();
     render();
     return true;
