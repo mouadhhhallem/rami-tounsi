@@ -27,34 +27,31 @@ const groups = {
   'Table toolbar': '.table-controls',
   'Hand cards': '.handcard',
   'Meld areas': '.meldzone, .meldslot',
-  'Deck and pile': '.deck-stack, .pilecard, .pilebase',
+  'Deck': '.deck-stack',
+  'Center pile': '.center-pile',
+  'Center cards': '.center-pile .pilecard',
   'Game menu': '.door-panel, .menu-left',
   'Dialogs': '.pause-card, .pop-card, .audio-panel',
   'Website header': '.site-head',
   'Website hero': '.hero-copy, .hero-art',
   'Website cards': '.mode-card, .try-panel, .invite-door, .faq details',
 };
-const defaults = () => ({ brightness: 100, opacity: 100, x: 0, y: 0, scale: 100, visible: true });
-const limits = { brightness: [25, 180], opacity: [10, 100], x: [-100, 100], y: [-100, 100], scale: [75, 125] };
+const defaults = () => ({ brightness: 100, opacity: 100, x: 0, y: 0, scale: 100, rotate: 0, visible: true });
+const limits = { brightness: [25, 180], opacity: [10, 100], x: [-100, 100], y: [-100, 100], scale: [75, 125], rotate: [-180, 180] };
 const clamp = (n, a, b, fallback) => Number.isFinite(Number(n)) ? Math.min(b, Math.max(a, Number(n))) : fallback;
-const key = 'rami:devtools:v1';
-let prefs = { brightness: 100, accent: '#9ce6c9', outlines: false, groups: {} };
-try {
-  const saved = JSON.parse(localStorage.getItem(key) || 'null') || window.__rami?.savedDesign?.config?.visuals || {};
-  prefs.brightness = clamp(saved.brightness ?? 100, 25, 180, 100);
-  if (/^#[0-9a-f]{6}$/i.test(saved.accent)) prefs.accent = saved.accent;
-  prefs.outlines = saved.outlines === true;
+function readVisuals(saved = {}) {
+  const result = { brightness: clamp(saved.brightness ?? 100, 25, 180, 100), accent: '#9ce6c9', outlines: saved.outlines === true, groups: {} };
+  if (/^#[0-9a-f]{6}$/i.test(saved.accent)) result.accent = saved.accent;
   for (const name of Object.keys(groups)) {
     const item = saved.groups?.[name] || {};
-    prefs.groups[name] = defaults();
-    for (const [prop, [min, max]] of Object.entries(limits)) {
-      prefs.groups[name][prop] = clamp(item[prop] ?? defaults()[prop], min, max, defaults()[prop]);
-    }
-    prefs.groups[name].visible = item.visible !== false;
+    const p = defaults();
+    for (const [prop, [min, max]] of Object.entries(limits)) p[prop] = clamp(item[prop] ?? p[prop], min, max, p[prop]);
+    p.visible = item.visible !== false;
+    result.groups[name] = p;
   }
-} catch {}
-for (const name of Object.keys(groups)) prefs.groups[name] ||= defaults();
-function save() { try { localStorage.setItem(key, JSON.stringify(prefs)); } catch {} }
+  return result;
+}
+let prefs = readVisuals(window.__rami?.savedDesign?.config?.visuals || {});
 
 const style = document.createElement('style');
 style.id = 'rami-dev-overrides';
@@ -71,6 +68,7 @@ function applyVisuals() {
     if (!p.visible) rules.push('visibility: hidden !important');
     if (p.x || p.y) rules.push(`translate: ${p.x}px ${p.y}px`);
     if (p.scale !== 100) rules.push(`scale: ${p.scale / 100}`);
+    if (p.rotate) rules.push(`rotate: ${p.rotate}deg !important`);
     if (rules.length) css += `:is(${selector}) { ${rules.join('; ')}; }\n`;
     if (prefs.outlines) css += `:is(${selector}) { outline: 1px dashed ${prefs.accent} !important; }\n`;
   }
@@ -91,7 +89,7 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
     <nav role="tablist"><button data-tab="visual" role="tab" aria-selected="true">Visuals</button><button data-tab="layout" role="tab" aria-selected="false">Layout</button><button data-tab="rules" role="tab" aria-selected="false">Rules</button><button data-tab="state" role="tab" aria-selected="false">State</button><button data-tab="errors" role="tab" aria-selected="false">Errors <span id="error-count">0</span></button></nav>
     <main>
       <div data-page="visual">
-        <section><h3>Click editor</h3><p class="sub">Pick an element on the page, then drag it or its resize handle. Changes are saved in this browser.</p>
+        <section><h3>Click editor</h3><p class="sub">Pick an element, then drag it or adjust its controls. Project auto-save shares changes with local tables.</p>
           <div class="row"><button class="primary" id="pick-element">Pick element</button><button id="pick-man3a">Man3a</button><button id="pick-cards">Cards</button></div>
           <p class="sub" id="picked-name">Nothing selected</p>
           <div id="picked-controls" hidden>
@@ -101,7 +99,7 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
             <label class="range">Size <output id="picked-size-val"></output><input type="range" id="picked-size" min="50" max="200"></label>
             <label class="range">Brightness <output id="picked-brightness-val"></output><input type="range" id="picked-brightness" min="30" max="180"></label>
             <label class="range">Opacity <output id="picked-opacity-val"></output><input type="range" id="picked-opacity" min="20" max="100"></label>
-            <label class="range">Rotation <output id="picked-rotate-val"></output><input type="range" id="picked-rotate" min="-45" max="45"></label>
+            <label class="range">Rotation <output id="picked-rotate-val"></output><input type="range" id="picked-rotate" min="-180" max="180"></label>
             <label>Horizontal offset <input type="number" id="picked-x" min="-2000" max="2000"></label>
             <label>Vertical offset <input type="number" id="picked-y" min="-2000" max="2000"></label>
             <div class="row"><button id="reset-picked">Reset selection</button><button id="reset-editor">Reset editor changes</button></div>
@@ -120,7 +118,6 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
         <section><h3>Save or share settings</h3><p class="sub">Copy the settings below to keep a backup or send your design changes.</p>
           <textarea id="visual-config" rows="5" aria-label="Visual settings JSON" placeholder="Export settings or paste a backup"></textarea>
           <div class="row"><button id="export-visual">Export to text</button><button id="import-visual">Import text</button></div>
-          <div class="row"><button id="restore-positions">Restore previous positions</button></div>
           <div class="row"><button class="primary" id="save-project">Save to project code</button></div>
           <label>Auto-save to project <input type="checkbox" id="auto-save-project" checked></label>
           <p class="sub">Writes the current appearance and layout to app/table-design.css and app/table-design.js on this computer.</p>
@@ -128,7 +125,7 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
         </section>
       </div>
       <div data-page="layout" hidden>
-        <section><h3>Table layout</h3><p class="sub">Adjust card spacing and size live. Changes are saved in this browser.</p>
+        <section><h3>Table layout</h3><p class="sub">Adjust card spacing and size live. Save to project code to share the layout.</p>
           <div class="row"><button data-layout-preset="compact">Compact</button><button data-layout-preset="spacious">Spacious</button><button data-layout-preset="default">Reset</button></div>
         </section>
         <section><h3>Man3a spaces</h3><div id="slot-layout"></div></section>
@@ -159,7 +156,7 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
       </section></div>
       <div data-page="errors" hidden><section><h3>Browser errors</h3><button id="clear-errors">Clear log</button><div id="error-list"></div></section></div>
     </main>
-    <footer>Development server only · Changes stay on this browser</footer>
+    <footer>Local development · Saves update project files</footer>
   </aside>`;
 const $ = id => root.getElementById(id);
 const editor = installVisualEditor(root, host);
@@ -201,9 +198,9 @@ $('outlines').checked = prefs.outlines;
 $('global').oninput = e => { prefs.brightness = +e.target.value; $('global-val').textContent = prefs.brightness + '%'; update(); };
 $('accent').oninput = e => { prefs.accent = e.target.value; update(); };
 $('outlines').onchange = e => { prefs.outlines = e.target.checked; update(); };
-function update() { applyVisuals(); save(); queueProjectSave(); }
+function update() { applyVisuals(); queueProjectSave(); }
 for (const name of Object.keys(groups)) $('group').add(new Option(name, name));
-const labels = { brightness: 'Brightness', opacity: 'Opacity', x: 'Horizontal offset', y: 'Vertical offset', scale: 'Size' };
+const labels = { brightness: 'Brightness', opacity: 'Opacity', x: 'Horizontal offset', y: 'Vertical offset', scale: 'Size', rotate: 'Rotation' };
 function syncGroup() {
   const p = prefs.groups[$('group').value];
   $('visible').checked = p.visible;
@@ -211,7 +208,7 @@ function syncGroup() {
   for (const [prop, [min, max]] of Object.entries(limits)) {
     const label = document.createElement('label');
     label.className = 'range';
-    const unit = prop === 'x' || prop === 'y' ? 'px' : '%';
+    const unit = prop === 'rotate' ? '°' : prop === 'x' || prop === 'y' ? 'px' : '%';
     label.innerHTML = `${labels[prop]} <output>${p[prop]}${unit}</output><input type="range" min="${min}" max="${max}" value="${p[prop]}" aria-label="${labels[prop]}">`;
     label.querySelector('input').oninput = e => { p[prop] = +e.target.value; label.querySelector('output').textContent = p[prop] + unit; update(); };
     $('group-ranges').append(label);
@@ -254,7 +251,7 @@ function syncLayout() {
     row.querySelector('input').oninput = e => {
       const result = a.setTableLayout({ [key]: +e.target.value });
       row.querySelector('output').textContent = result[key] + unit;
-      $('layout-status').textContent = 'Saved in this browser.';
+      $('layout-status').textContent = 'Changes queued for project save.';
       queueProjectSave();
     };
     $(parent).append(row);
@@ -275,6 +272,7 @@ for (const btn of root.querySelectorAll('[data-layout-preset]')) btn.onclick = (
   $('layout-status').textContent = 'Layout preset saved.';
 };
 window.addEventListener('rami-dev-ready', () => { if (tab === 'layout') syncLayout(); });
+const clientId = globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2);
 let projectTimer = 0, projectSaving = false, projectAgain = false;
 try { $('auto-save-project').checked = localStorage.getItem('rami:auto-save-project') !== 'off'; } catch {}
 function queueProjectSave() {
@@ -298,7 +296,7 @@ async function saveProject(automatic = false) {
     const css = (document.getElementById('rami-dev-overrides')?.textContent || '') + '\n' + editor.getCSS();
     const response = await fetch('/__dev/save-design', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ css, layout, config: { visuals: prefs, editor: editor.getEdits() } }),
+      body: JSON.stringify({ css, layout, clientId, config: { visuals: prefs, editor: editor.getEdits() } }),
     });
     if (!response.ok) throw new Error();
     $('config-status').textContent = automatic ? 'Auto-saved to project code.' : 'Saved to project code. Commit the two design files to publish.';
@@ -314,9 +312,6 @@ $('export-visual').onclick = () => {
   $('visual-config').value = JSON.stringify({ version: 1, visuals: prefs, editor: editor.getEdits(), layout: api()?.tableLayout }, null, 2);
   $('visual-config').select();
   $('config-status').textContent = 'Settings ready to copy.';
-};
-$('restore-positions').onclick = () => {
-  $('config-status').textContent = editor.restorePrevious() ? 'Previous positions restored.' : 'No previous positions saved in this browser.';
 };
 $('import-visual').onclick = () => {
   try {
@@ -403,3 +398,26 @@ window.addEventListener('rami-dev-error', () => { $('error-count').textContent =
 $('clear-errors').onclick = () => { window.__ramiDevErrors.length = 0; refreshErrors(); };
 setInterval(() => { if (opened && tab === 'state') refreshState(); }, 1000);
 refreshErrors();
+
+// Keep other open local tables in sync with the project files.
+if (window.RAMI_DEVTOOLS === true && window.EventSource && window.__rami?.savedDesign) {
+  const events = new EventSource('/__dev/design-events');
+  events.onmessage = event => {
+    try {
+      const data = JSON.parse(event.data);
+      if (data.clientId === clientId) return;
+      clearTimeout(projectTimer);
+      prefs = readVisuals(data.config?.visuals || {});
+      editor.setEdits(data.config?.editor, { silent: true });
+      if (data.layout) api()?.setTableLayout(data.layout);
+      applyVisuals();
+      $('global').value = prefs.brightness;
+      $('global-val').textContent = prefs.brightness + '%';
+      $('accent').value = prefs.accent;
+      $('outlines').checked = prefs.outlines;
+      syncGroup();
+      if (tab === 'layout') syncLayout();
+      $('config-status').textContent = 'Updated from the shared project.';
+    } catch {}
+  };
+}

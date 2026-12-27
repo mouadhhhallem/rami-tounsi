@@ -119,12 +119,6 @@ function validTableLayout(values) {
   }
   return result;
 }
-if (window.RAMI_DEVTOOLS === true) {
-  try {
-    const saved = localStorage.getItem('rami:table-layout:v1');
-    if (saved) tableLayout = validTableLayout(JSON.parse(saved));
-  } catch {}
-}
 const W_STOCK = 74;
 const W_FLY = 80;
 const HAND_STEP_MAX = 58;
@@ -2477,6 +2471,13 @@ function zoneAt(x, y) {
 }
 
 function inCenterArea(f) {
+  const el = stage.querySelector('.center-pile');
+  if (el) {
+    const r = el.getBoundingClientRect();
+    const a = toFrame(r.left, r.top), b = toFrame(r.right, r.bottom);
+    return Math.abs(f.x - (a.x + b.x) / 2) < (b.x - a.x) * 262 / 260 &&
+      Math.abs(f.y - (a.y + b.y) / 2) < (b.y - a.y) * 182 / 220;
+  }
   return Math.abs(f.x - PILE.x) < 262 && Math.abs(f.y - PILE.y) < 182;
 }
 
@@ -3076,6 +3077,22 @@ function meldEntries(owner) {
   return G.melds.map((m, idx) => ({ m, idx })).filter((x) => x.m.owner === owner);
 }
 
+// Fit every card into its space without a scroll bar.
+function fitMeldCards(groups, available, preferred, overlap) {
+  if (!groups.length) return { w: preferred, lap: overlap };
+  const n = groups.length, extra = groups.reduce((sum, g) => sum + g.length, 0) - n;
+  const room = Math.max(12, available - Math.max(0, n - 1) * 8);
+  let w = Math.min(preferred, room / n);
+  let step = Math.max(0, w - overlap);
+  if (n * w + extra * step > room && extra) {
+    const minStep = Math.min(10, room / (n + extra * 2));
+    w = Math.min(w, Math.max(12, (room - extra * minStep) / n));
+    step = Math.max(0, Math.min(w, (room - n * w) / extra));
+  }
+  w = Math.max(12, Math.floor(w));
+  return { w, lap: Math.max(0, Math.ceil(w - step)) };
+}
+
 // Each seat has four spaces, rotated toward its player.
 function feltMeldsHTML() {
   return [1, 2, 3].filter(seat => !isSeatKicked(seat)).map(seat => {
@@ -3087,8 +3104,10 @@ function feltMeldsHTML() {
     const entries = meldEntries(seat);
     const spaces = Array.from({ length: 4 }, (_, slot) => {
       const groups = entries.filter((_, i) => Math.min(i, 3) === slot);
+      const slotWidth = (width - 24) / 4 - 10;
+      const fit = fitMeldCards(groups.map(x => x.m.cards), slotWidth, across ? 48 : 36, across ? 16 : 22);
       return `<div class="opponent-meld-slot ${groups.length ? 'occupied' : ''}"><div class="opponent-meld-cards">
-        ${groups.map(({ m, idx }) => meldHTML(m, idx, { w: across ? 48 : 36, lap: across ? 16 : 22 })).join('')}
+        ${groups.map(({ m, idx }) => meldHTML(m, idx, fit)).join('')}
       </div></div>`;
     }).join('');
     return `<div class="opponent-meld-spaces" data-owner="${seat}" aria-label="${escapeHTML(NAMES[seat])} meld spaces"
@@ -3127,8 +3146,9 @@ function meldslotsHTML() {
     slots[idx].push(item);
     for (const c of item.group) meldSlotHints.set(c.id, idx);
   }
-  const w = tableLayout.slotCardWidth, lap = tableLayout.slotOverlap;
   const spaces = slots.map((items, slot) => {
+    const available = (SLOT_ROW.w - tableLayout.slotGap * 3) / 4 - 20;
+    const { w, lap } = fitMeldCards(items.map(item => item.group), available, tableLayout.slotCardWidth, tableLayout.slotOverlap);
     const cards = items.map(item => {
       if (item.kind === 'meld') return meldHTML(item.m, item.idx, { w, lap });
       return `<div class="pending-group">${item.group.map((c, j) =>
@@ -3166,7 +3186,7 @@ function handHTML() {
         const dy = from.y - (s.top + h / 2);
         extra = `--dx:${dx.toFixed(1)}px;--dy:${dy.toFixed(1)}px;animation-delay:${enterDelay.get(c.id) || 0}ms;`;
       }
-      return `<div class="${cls}" role="button" tabindex="0" aria-label="${escapeHTML(cardName(c))}" aria-pressed="${sel}" data-drag="hand" data-id="${c.id}" style="left:${s.left}px;top:${s.top.toFixed(1)}px;--r:${s.rot.toFixed(2)}deg;z-index:${i + 1};${extra}${cardStyle(c, W_HAND)}"></div>`;
+      return `<div class="${cls}" role="button" tabindex="0" aria-label="${escapeHTML(cardName(c))}" aria-pressed="${sel}" data-drag="hand" data-id="${c.id}" data-hand-index="${i}" style="left:${s.left}px;top:${s.top.toFixed(1)}px;--r:${s.rot.toFixed(2)}deg;z-index:${i + 1};${extra}${cardStyle(c, W_HAND)}"></div>`;
     })
     .join('');
 }
@@ -3174,8 +3194,8 @@ function handHTML() {
 function pileHTML() {
   if (!G.pile.length) return '';
   const h = W_PILE * CARD_R;
-  const left = PILE.x - W_PILE / 2;
-  const topY = PILE.y - h / 2;
+  const left = 130 - W_PILE / 2;
+  const topY = 110 - h / 2;
   const shown = G.pile;
   let out = `<div class="pilebase" style="left:${left}px;top:${(topY + 4).toFixed(1)}px;width:${W_PILE}px;height:${h.toFixed(1)}px"></div>`;
   shown.forEach((card, i) => {
@@ -3184,9 +3204,17 @@ function pileHTML() {
     const sc = scatterOf(card, fromTop);
     const w = W_PILE * sc.size;
     const ch = w * CARD_R;
-    out += `<div class="pilecard c card3d" style="left:${(PILE.x - w / 2 + sc.dx).toFixed(1)}px;top:${(PILE.y - ch / 2 + sc.dy + sc.lift).toFixed(1)}px;z-index:${17 + i};transform:rotate(${sc.rot.toFixed(1)}deg);${cardStyle(card, w)}"></div>`;
+    out += `<div class="pilecard c card3d" data-card-id="${card.id}" style="left:${(130 - w / 2 + sc.dx).toFixed(1)}px;top:${(110 - ch / 2 + sc.dy + sc.lift).toFixed(1)}px;z-index:${17 + i};transform:rotate(${sc.rot.toFixed(1)}deg);${cardStyle(card, w)}"></div>`;
   });
   return out;
+}
+
+function centerPileHTML(disabled) {
+  const title = G.ser9a ? ser9aStealStatus().why : G.deuxieme ? 'Deuxième: this card is locked' : 'Thrown pile';
+  return `<div class="center-pile" style="left:${PILE.x - 130}px;top:${PILE.y - 110}px">
+    <div class="zone pile ${G.deuxieme && !G.ser9a ? 'locked' : ''} ${disabled ? 'is-disabled' : ''}" role="button" tabindex="0"
+      aria-label="Take from thrown pile" data-zone="pile" data-action="take-pile" title="${escapeHTML(title)}"></div>
+    ${pileHTML()}</div>`;
 }
 
 function recordScoreHistory() {
@@ -3555,8 +3583,7 @@ function gameHTML() {
 
     ${feltMeldsHTML()}
     ${timerHTML()}
-    <div class="zone pile ${G.deuxieme && !G.ser9a ? 'locked' : ''} ${pileDisabled ? 'is-disabled' : ''}" role="button" tabindex="0" aria-label="Take from thrown pile" data-zone="pile" data-action="take-pile" title="${G.ser9a ? escapeHTML(ser9aStealStatus().why) : G.deuxieme ? 'Deuxième: this card cannot be taken' : myTurn ? 'Thrown pile' : 'Wait for your turn'}"></div>
-    ${pileHTML()}
+    ${centerPileHTML(pileDisabled)}
     ${G.deuxieme && G.pile.length ? `<div class="deux-badge" role="status" aria-live="polite"><b>Deuxième</b><span>the thrown card is locked</span></div>` : ''}
     ${meldslotsHTML()}
     ${counterHTML()}
@@ -5782,7 +5809,6 @@ if (window.RAMI_DEVTOOLS === true) window.__rami = {
   get tableLayoutLimits() { return { ...TABLE_LAYOUT_LIMITS }; },
   setTableLayout(values) {
     tableLayout = validTableLayout({ ...tableLayout, ...values });
-    try { localStorage.setItem('rami:table-layout:v1', JSON.stringify(tableLayout)); } catch {}
     if (!layoutRenderFrame) layoutRenderFrame = setTimeout(() => {
       layoutRenderFrame = 0;
       if (G) render();

@@ -250,6 +250,11 @@
 .opponent-meld-cards .card3d { border-radius: 5px; }
 .man3a-slot-cards > .meld, .man3a-slot-cards > .pending-group { flex: none; margin: 0; }
 .man3a-slot-cards .card3d { border-radius: 6px; }
+.man3a-slot-cards, .opponent-meld-cards {
+  overflow: visible !important; scrollbar-width: none !important;
+}
+.center-pile { position: absolute; width: 260px; height: 220px; z-index: 16; pointer-events: none; }
+.center-pile .zone.pile { left: 20px; top: 20px; width: 220px; height: 180px; }
 .slot-empty { margin: auto; color: rgba(255,226,179,.48); font-size: 13px; white-space: nowrap; }
 .man3a-slot.occupied .slot-empty { display: none; }
 @media (prefers-reduced-motion: reduce) {

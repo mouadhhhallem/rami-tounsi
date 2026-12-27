@@ -1,4 +1,6 @@
 const targets = [
+  ['Center card', '.center-pile .pilecard[data-card-id]'],
+  ['Center pile', '.center-pile, .center-pile .zone.pile'],
   ['Man3a space', '.man3a-slot[data-slot]'],
   ['Opponent meld spaces', '.opponent-meld-spaces[data-owner]'],
   ['Opponent hand', '.opponent-hand'],
@@ -6,7 +8,7 @@ const targets = [
   ['Player plate', '.chip[data-seat]'], ['Turn clock', '.timer'],
   ['Turn actions', '.turn-actions'], ['Chat', '.chat.dual-chat'], ['Scores', '.scores-paper'],
   ['Ser9a status', '.ser9a-badge'], ['Card request', '.ser9a-ask-banner'],
-  ['Toolbar', '.table-controls'], ['Deck', '.deck-stack'], ['Pile', '.zone.pile'],
+  ['Toolbar', '.table-controls'], ['Deck', '.deck-stack'],
   ['Meld area', '.meldzone'], ['Menu panel', '.door-panel'], ['Menu introduction', '.menu-left'],
   ['Dialog', '.pause-card, .pop-card, .audio-panel'], ['Website header', '.site-head'],
   ['Website hero', '.hero-copy, .hero-art'], ['Website card', '.mode-card, .try-panel, .invite-door'],
@@ -16,8 +18,7 @@ const allCards = '.handcard, .pilecard, .fan-card, .meld .card3d, .pending-group
 const initial = () => ({ x: 0, y: 0, size: 100 });
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 const validColor = c => typeof c === 'string' && /^#[\da-f]{6}$/i.test(c);
-const storageKey = 'rami:visual-editor:v1';
-const pickRule = 'body.rami-picking .opponent-hand, body.rami-picking .opponent-meld-spaces { pointer-events: auto !important; }';
+const pickRule = 'body.rami-picking .opponent-hand, body.rami-picking .opponent-meld-spaces, body.rami-picking .center-pile, body.rami-picking .center-pile .pilecard { pointer-events: auto !important; }';
 
 function colorHex(value, fallback) {
   const m = value?.match(/^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
@@ -27,6 +28,9 @@ function colorHex(value, fallback) {
 function identify(el) {
   for (const [name, selector] of targets) {
     if (!el.matches(selector)) continue;
+    if (name === 'Center card') return { name: `Center card ${el.dataset.cardId}`, selector: `.center-pile .pilecard[data-card-id="${el.dataset.cardId}"]` };
+    if (name === 'Center pile') return { name, selector: '.center-pile', anchor: el.closest('.center-pile') };
+    if (name === 'Hand cards' && el.dataset.handIndex != null) return { name: `Hand card ${Number(el.dataset.handIndex) + 1}`, selector: `.handcard[data-hand-index="${el.dataset.handIndex}"]` };
     if (name === 'Man3a space') return { name: `Man3a space ${Number(el.dataset.slot) + 1}`, selector: `.man3a-slot[data-slot="${el.dataset.slot}"]` };
     if (name === 'Opponent meld spaces') return { name: `Opponent meld spaces ${el.dataset.owner}`, selector: `.opponent-meld-spaces[data-owner="${el.dataset.owner}"]` };
     if (name === 'Opponent hand') {
@@ -42,7 +46,7 @@ function identify(el) {
 function describe(target) {
   for (let el = target; el instanceof Element && el !== document.body; el = el.parentElement) {
     const known = identify(el);
-    if (known) return { ...known, anchor: el };
+    if (known) return { ...known, anchor: known.anchor || el };
   }
   const el = target.closest('button, a, input, select, h1, h2, h3, p, section, article, div');
   if (!el || el === document.body || el === document.documentElement) return null;
@@ -59,52 +63,12 @@ function describe(target) {
 
 export function installVisualEditor(root, host) {
   const $ = id => root.getElementById(id);
-  let edits = {};
-  try { edits = JSON.parse(localStorage.getItem(storageKey) || 'null') || window.__rami?.savedDesign?.config?.editor || {}; } catch {}
-  // Recover older CSS-only project saves in a fresh browser.
-  if (!Object.keys(edits).length && !window.__rami?.savedDesign?.config?.editor) {
-    try {
-      const sheet = document.querySelector('link[href="table-design.css"]')?.sheet;
-      for (const rule of sheet?.cssRules || []) {
-        const selector = rule.selectorText, s = rule.style;
-        if (!selector || !s || selector.startsWith(':root') || selector.startsWith(':is(') || selector.startsWith('.m-btn.brass')) continue;
-        const p = initial();
-        const xy = s.getPropertyValue('translate').match(/(-?[\d.]+)px\s+(-?[\d.]+)px/);
-        if (xy) { p.x = +xy[1]; p.y = +xy[2]; }
-        const size = parseFloat(s.getPropertyValue('scale'));
-        if (Number.isFinite(size)) p.size = Math.round(size * 100);
-        const rotate = parseFloat(s.getPropertyValue('rotate'));
-        if (Number.isFinite(rotate)) p.rotate = rotate;
-        const brightness = s.getPropertyValue('filter').match(/brightness\(([\d.]+)%\)/);
-        if (brightness) p.brightness = +brightness[1];
-        const opacity = parseFloat(s.getPropertyValue('opacity'));
-        if (Number.isFinite(opacity)) p.opacity = Math.round(opacity * 100);
-        for (const [prop, cssProp] of [['bg', 'background-color'], ['text', 'color'], ['border', 'border-color']]) {
-          const color = s.getPropertyValue(cssProp);
-          if (color) p[prop] = colorHex(color, '');
-        }
-        if (Object.values(p).length > 3 || p.x || p.y || p.size !== 100) edits[selector] = p;
-      }
-    } catch {}
+  let edits = structuredClone(window.__rami?.savedDesign?.config?.editor || {});
+  // Move older pile adjustments onto the wrapper containing all center cards.
+  if (edits['.zone.pile'] && !edits['.center-pile']) {
+    edits['.center-pile'] = edits['.zone.pile'];
+    delete edits['.zone.pile'];
   }
-  // Seat-facing layout changed the default positions. Keep a backup of older
-  // offsets so they do not cover the new hand and meld spaces.
-  try {
-    if (!localStorage.getItem('rami:seat-layout:v1')) {
-      const previous = structuredClone(edits);
-      let changed = false;
-      for (const [selector, p] of Object.entries(edits)) {
-        if (!/^(?:\.man3a-slot|\.handcard(?:\[|$)|\.opponent-hand-|\.opponent-meld-spaces)/.test(selector)) continue;
-        if (p.x || p.y || p.rotate) { p.x = 0; p.y = 0; p.rotate = 0; changed = true; }
-      }
-      if (changed) {
-        localStorage.setItem('rami:seat-layout:previous', JSON.stringify(previous));
-        localStorage.setItem(storageKey, JSON.stringify(edits));
-        queueMicrotask(() => window.dispatchEvent(new Event('rami-design-changed')));
-      }
-      localStorage.setItem('rami:seat-layout:v1', '1');
-    }
-  } catch {}
   const style = document.createElement('style');
   style.id = 'rami-visual-editor';
   document.head.append(style);
@@ -115,7 +79,6 @@ export function installVisualEditor(root, host) {
   root.append(overlay);
   let open = false, picking = false, selected = null, drag = null, suppressClick = false, frame = 0;
   function persist() {
-    try { localStorage.setItem(storageKey, JSON.stringify(edits)); } catch {}
     window.dispatchEvent(new Event('rami-design-changed'));
   }
   function apply() {
@@ -128,7 +91,7 @@ export function installVisualEditor(root, host) {
       const size = clamp(Number(p.size) || 100, 50, 200);
       if (x || y) rules.push(`translate: ${x}px ${y}px !important`);
       if (size !== 100) rules.push(`scale: ${size / 100} !important`);
-      if (Number.isFinite(p.rotate) && p.rotate) rules.push(`rotate: ${clamp(p.rotate, -45, 45)}deg !important`);
+      if (Number.isFinite(p.rotate) && p.rotate) rules.push(`rotate: ${clamp(p.rotate, -180, 180)}deg !important`);
       if (Number.isFinite(p.brightness) && p.brightness !== 100) rules.push(`filter: brightness(${clamp(p.brightness, 30, 180)}%) !important`);
       if (Number.isFinite(p.opacity) && p.opacity !== 100) rules.push(`opacity: ${clamp(p.opacity, 20, 100) / 100} !important`);
       if (validColor(p.bg)) {
@@ -258,30 +221,24 @@ export function installVisualEditor(root, host) {
     if (suppressClick && !e.composedPath().includes(host)) { e.preventDefault(); e.stopImmediatePropagation(); suppressClick = false; }
   }, true);
   apply();
-  function setEdits(values) {
+  function setEdits(values, { silent = false } = {}) {
     const next = {};
     if (values && typeof values === 'object') for (const [selector, item] of Object.entries(values).slice(0, 200)) {
       if (!item || selector.length > 1500) continue;
       try { document.querySelector(selector); } catch { continue; }
       const clean = initial();
-      for (const [prop, min, max] of [['x', -2000, 2000], ['y', -2000, 2000], ['size', 50, 200], ['brightness', 30, 180], ['opacity', 20, 100], ['rotate', -45, 45]]) {
+      for (const [prop, min, max] of [['x', -2000, 2000], ['y', -2000, 2000], ['size', 50, 200], ['brightness', 30, 180], ['opacity', 20, 100], ['rotate', -180, 180]]) {
         if (Number.isFinite(item[prop])) clean[prop] = clamp(item[prop], min, max);
       }
       for (const prop of ['bg', 'text', 'border']) if (validColor(item[prop])) clean[prop] = item[prop];
       next[selector] = clean;
     }
-    edits = next; selected = null; apply(); persist(); sync();
+    edits = next; selected = null; apply(); if (!silent) persist(); sync();
   }
   return {
     setOpen(value) { open = value; if (!value) { picking = false; drag = null; $('pick-bar').hidden = true; } sync(); },
     resetAll, getEdits: () => structuredClone(edits), setEdits,
     getCSS: () => style.textContent.replace(pickRule, ''),
-    restorePrevious() {
-      try {
-        const previous = JSON.parse(localStorage.getItem('rami:seat-layout:previous') || 'null');
-        if (!previous) return false;
-        setEdits(previous); return true;
-      } catch { return false; }
-    },
+
   };
 }

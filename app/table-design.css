@@ -1,1 +1,35 @@
-/* Saved visual adjustments. Edit locally or use Dev tools → Save to project. */
+/* Saved by local Dev tools. */
+:root { --ui-accent: #9ce6c9; --mint-action: #9ce6c9; }
+#hero, body > .site-head, body > main, body > footer, body > section { filter: brightness(104%); }
+.m-btn.brass, .turn-action-row:not(.secondary) button:not(:disabled), .btn.primary, .btn-brass { background-color: #9ce6c9 !important; border-color: #9ce6c9 !important; background-image: none !important; }
+:is(.frame-bg) { translate: 0px -1px; }
+:is(.chip) { filter: brightness(116%) !important; opacity: 0.85 !important; translate: 1px -6px; scale: 0.98; }
+:is(.chip[data-seat="0"]) { filter: brightness(110%) !important; }
+:is(.timer) { filter: brightness(180%) !important; opacity: 0.74 !important; translate: 15px -2px; scale: 1.11; }
+:is(.chat.dual-chat) { filter: brightness(137%) !important; opacity: 0.72 !important; translate: -1px 14px; }
+:is(.scores-paper) { translate: 25px -5px; scale: 1.11; }
+:is(.counter) { scale: 1.25; }
+:is(.ser9a-ask-banner, .air-show) { scale: 1.25; }
+:is(.table-controls) { scale: 1.05; }
+:is(.handcard) { translate: -36px -34px; scale: 1.25; }
+:is(.meldzone, .meldslot) { filter: brightness(84%) !important; translate: -1px 0px; }
+
+.counter { translate: -52px 29px !important; scale: 1.23 !important; }
+.door-panel { translate: -4px -14px !important; }
+.chip[data-seat="3"] { translate: -21px 261px !important; scale: 0.81 !important; }
+.chip[data-seat="2"] { translate: -4px 31px !important; scale: 0.87 !important; }
+.frame-bg { translate: 3px 8px !important; }
+.deck-stack { translate: -59px 53px !important; scale: 1.27 !important; }
+.handcard[data-hand-index="1"] { translate: 0px -80px !important; scale: 1.12 !important; }
+.scores-paper { scale: 1.65 !important; }
+.handcard[data-hand-index="5"] { translate: 1px 0px !important; scale: 1.25 !important; }
+.handcard[data-hand-index="3"] { scale: 1.25 !important; }
+.chip[data-seat="1"] { translate: 22px 225px !important; scale: 0.83 !important; }
+.handcard, .pilecard, .fan-card, .meld .card3d, .pending-group .card3d { scale: 1.3 !important; }
+.chat.dual-chat { translate: -7px -162px !important; }
+.timer { translate: 13px 23px !important; }
+.center-pile { translate: 0px 88px !important; scale: 1.01 !important; }
+.center-pile .pilecard[data-card-id="87"] { scale: 0.8 !important; }
+.center-pile .pilecard[data-card-id="40"] { translate: -2px 0px !important; scale: 0.82 !important; }
+.handcard { translate: -16px 209px !important; }
+.center-pile .pilecard[data-card-id="66"] { translate: -6px -11px !important; }
