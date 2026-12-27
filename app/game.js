@@ -211,17 +211,37 @@ const ejectLayer = document.getElementById('eject-layer');
 const root = document.documentElement;
 const phoneMedia = matchMedia('(max-width: 600px), (max-height: 520px) and (pointer: coarse)');
 let phoneFullscreenTried = false;
+const installedApp = () => navigator.standalone === true || matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches;
+root.classList.toggle('installed-app', installedApp());
 
 // Fullscreen and orientation locks require a user gesture and browser support.
-function enterPhoneFullscreen() {
-  if (!phoneMedia.matches || phoneFullscreenTried || navigator.standalone) return;
+async function enterPhoneFullscreen(showHelp = false) {
+  if (!phoneMedia.matches || installedApp() || isFullscreen()) return;
+  if (phoneFullscreenTried && !showHelp) return;
   phoneFullscreenTried = true;
+  const request = root.requestFullscreen || root.webkitRequestFullscreen || root.webkitRequestFullScreen;
   try {
-    const request = root.requestFullscreen || root.webkitRequestFullscreen;
-    Promise.resolve(isFullscreen() ? undefined : request?.call(root, { navigationUI: 'hide' }))
-      .then(() => screen.orientation?.lock?.('landscape'))
-      .catch(() => {});
+    if (!request) throw new Error('Fullscreen unavailable');
+    if (request === root.requestFullscreen) await request.call(root, { navigationUI: 'hide' });
+    else await request.call(root);
+    try { await screen.orientation?.lock?.('landscape'); } catch {}
+    if (isFullscreen()) return;
   } catch {}
+  if (showHelp) showPhoneFullscreenHelp();
+}
+
+function showPhoneFullscreenHelp() {
+  if (document.getElementById('phone-fullscreen-help')) return;
+  const overlay = document.createElement('div');
+  overlay.id = 'phone-fullscreen-help';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Phone fullscreen');
+  overlay.innerHTML = '<div><h2>Play fullscreen</h2><p>This browser cannot hide its bars here. On iPhone, tap Share, then Add to Home Screen. On Android, open the browser menu and choose Install app or Add to Home screen.</p><p>Open Tunisian Rami from its new icon and turn your phone sideways.</p><button type="button">Got it</button></div>';
+  document.body.append(overlay);
+  const close = overlay.querySelector('button');
+  close.onclick = () => overlay.remove();
+  close.focus();
 }
 // ---------- Layout (one design frame, scaled to fill the viewport) ----------
 
@@ -2925,6 +2945,10 @@ function isFullscreen() {
 }
 
 function toggleFullscreen() {
+  if (phoneMedia.matches && !isFullscreen() && !installedApp()) {
+    enterPhoneFullscreen(true);
+    return;
+  }
   try {
     if (isFullscreen()) {
       const exit = document.exitFullscreen || document.webkitExitFullscreen;
@@ -3669,6 +3693,7 @@ function menuHomeHTML() {
     <p class="door-lede">Four seats, 108 cards and a lantern-lit room in Sidi Bou Said. Open a private table and send the link to friends, or sit down with the house regulars.</p>
     <p class="mode-note">Classic Rami · Four seats · Frich every round</p>
     <p class="phone-install-note">For an app-like view, use your browser’s Add to Home Screen or Install app option.</p>
+    ${phoneMedia.matches && !installedApp() ? '<button class="m-btn ghost small" data-action="phone-fullscreen-help">Phone fullscreen help</button>' : ''}
     <div class="door-actions">
       <button class="m-btn brass" data-action="online-create">Open an online table</button>
       <button class="m-btn online" data-action="online-join">Join with a room code</button>
@@ -5203,6 +5228,7 @@ document.addEventListener('click', (e) => {
   sound.unlock();
   music.userGesture();
   const a = el.dataset.action;
+  if (a === 'phone-fullscreen-help') { showPhoneFullscreenHelp(); return; }
   if (a === 'pick-mode' && !G && window.RAMI_DEVTOOLS === true) {
     SETTINGS.ser9a = el.dataset.mode === 'ser9a';
     saveSettings();
@@ -5700,7 +5726,7 @@ document.addEventListener(
 // synthesized cues and the YouTube players from the first tap or keypress.
 document.addEventListener('click', e => {
   if (!e.isTrusted || !e.target.closest('#hero') ||
-      e.target.closest('[data-action="fullscreen"], input, select, textarea, a')) return;
+      e.target.closest('[data-action="fullscreen"], [data-action="phone-fullscreen-help"], input, select, textarea, a')) return;
   enterPhoneFullscreen();
 }, true);
 window.addEventListener(

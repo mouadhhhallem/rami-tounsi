@@ -21,3 +21,17 @@
     .turn-actions button { font-size: 20px; }
   }
 }
+.installed-app [data-action="fullscreen"] { display: none !important; }
+.rotate-fullscreen, .rotate-help { margin: 5px; padding: 10px 14px; border-radius: 9px; }
+.rotate-fullscreen { background: #f2cd83; color: #12271e; }
+.rotate-help { border: 1px solid #f2cd83; }
+#phone-fullscreen-help {
+  position: fixed; inset: 0; z-index: 10000; display: grid; place-items: center;
+  padding: 16px; background: #081811cc; color: #fff4df; font: 16px/1.5 system-ui, sans-serif;
+}
+#phone-fullscreen-help > div {
+  width: min(420px, 100%); max-height: 90dvh; overflow: auto; padding: 20px;
+  background: #17352a; border: 1px solid #b99b60; border-radius: 18px;
+}
+#phone-fullscreen-help h2 { margin: 0; font-size: 24px; }
+#phone-fullscreen-help button { padding: 10px 20px; background: #a6e8ca; color: #10271e; border-radius: 9px; }
