@@ -16,6 +16,7 @@ COPY index.html site.css site-modern.css site.js ./
 COPY assets ./assets
 COPY engine ./engine
 COPY app ./app
+COPY devtools ./devtools
 ENV PORT=8080
 ENV RAMI_STATIC=/app
 EXPOSE 8080

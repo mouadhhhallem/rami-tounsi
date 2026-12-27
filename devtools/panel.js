@@ -81,7 +81,7 @@ host.id = 'rami-devtools';
 Object.assign(host.style, { position: 'fixed', inset: '0', zIndex: '2147483647', pointerEvents: 'none' });
 document.body.append(host);
 const root = host.attachShadow({ mode: 'open' });
-root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
+root.innerHTML = `<link rel="stylesheet" href="${window.RAMI_HOSTED_DEVTOOLS ? new URL('./panel.css', import.meta.url).href : '/__dev/panel.css'}">
   <button class="launcher" id="launch" aria-expanded="false">⚙ Dev tools</button>
   <button class="pick-bar" id="pick-bar" hidden>Click an element · Cancel</button>
   <aside class="panel" id="panel" hidden aria-label="Developer tools">
@@ -159,6 +159,15 @@ root.innerHTML = `<link rel="stylesheet" href="/__dev/panel.css">
     <footer>Local development · Saves update project files</footer>
   </aside>`;
 const $ = id => root.getElementById(id);
+if (window.RAMI_HOSTED_DEVTOOLS) {
+  $('save-project').textContent = 'Export project files';
+  $('auto-save-project').checked = false;
+  $('auto-save-project').disabled = true;
+  $('save-project').parentElement.nextElementSibling.querySelector('input')?.setAttribute('disabled', '');
+  const note = $('auto-save-project').parentElement.nextElementSibling;
+  if (note) note.textContent = 'Download both design files and commit them to publish changes.';
+  root.querySelector('footer').textContent = 'Hosted developer mode · Export changes to publish';
+}
 const editor = installVisualEditor(root, host);
 // In the editor, rebuild saved styles from the editable settings.
 if (window.__rami?.savedDesign) {
@@ -276,6 +285,7 @@ const clientId = globalThis.crypto?.randomUUID?.() || Math.random().toString(36)
 let projectTimer = 0, projectSaving = false, projectAgain = false;
 try { $('auto-save-project').checked = localStorage.getItem('rami:auto-save-project') !== 'off'; } catch {}
 function queueProjectSave() {
+  if (window.RAMI_HOSTED_DEVTOOLS) return;
   if (!$('auto-save-project').checked || !api()?.tableLayout) return;
   clearTimeout(projectTimer);
   projectTimer = setTimeout(() => saveProject(true), 900);
@@ -294,6 +304,24 @@ async function saveProject(automatic = false) {
   $('save-project').disabled = true;
   try {
     const css = (document.getElementById('rami-dev-overrides')?.textContent || '') + '\n' + editor.getCSS();
+    if (window.RAMI_HOSTED_DEVTOOLS) {
+      const config = { layout, config: { visuals: prefs, editor: editor.getEdits() } };
+      const files = [
+        ['table-design.css', '/* Saved by Dev tools. */\n' + css + '\n'],
+        ['table-design.js', '// Saved by Dev tools.\nexport default ' + JSON.stringify(config, null, 2) + ';\n'],
+      ];
+      const status = $('config-status');
+      status.replaceChildren(document.createTextNode('Download both files into app/ and commit to publish. '));
+      for (const [name, content] of files) {
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([content], { type: 'text/plain' }));
+        link.download = name;
+        link.textContent = 'Download ' + name;
+        link.style.cssText = 'display:block;color:#a6e8ca;margin-top:6px';
+        status.append(link);
+      }
+      return;
+    }
     const response = await fetch('/__dev/save-design', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ css, layout, clientId, config: { visuals: prefs, editor: editor.getEdits() } }),

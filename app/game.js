@@ -3681,6 +3681,7 @@ function menuHomeHTML() {
         <button class="m-btn ghost small fsbtn ${isFullscreen() ? 'is-on' : ''}" data-action="fullscreen" title="${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}" aria-label="${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}" aria-pressed="${isFullscreen()}">${FS_ENTER_ICON}${FS_EXIT_ICON}<span class="fs-label">${isFullscreen() ? 'Exit fullscreen' : 'Fullscreen'}</span></button>
       </div>
     </div>
+    <a class="door-link" href="?dev=1">Developer mode</a>
     <a class="door-link" href="../">Back to Tunisian Rami</a>
     <p class="door-note">Online 2–4 friends · house bots fill empty seats · Local 1 + 3 bots · no account needed</p>`;
 }
